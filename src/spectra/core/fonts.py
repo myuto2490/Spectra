@@ -38,9 +38,12 @@ _ADV_NUMBERED = re.compile(r"^AdvP[0-9A-F]{6}$")
 # 文書の中で文章を組んでいるとわかった、番号だけの名前のフォント（find_text_fonts）。解析の間だけ設定する
 _TEXT_FONTS: ContextVar[frozenset[str]] = ContextVar("text_fonts", default=frozenset())
 
+# 等幅のフォントの名前。"code" だけでは当てない（ArialUnicodeMS・LucidaSansUnicode・Code2000・Encode Sans・
+# Barcode39・Codex などは等幅ではなく、本文に使われることもある）。"code" を含む等幅のフォントは名前で並べる
 _MONO_FONT = re.compile(
-    r"(mono|courier|consol|menlo|inconsolata|source.?code|fira.?code|"
-    r"^cmtt|^sftt|^lmmono|^txtt|^pcrr|^nimbusmono|typewriter|^lmtt|code)",
+    r"(mono|courier|consol|menlo|monaco|inconsolata|cousine|iosevka|anonymous.?pro|^hack(?![a-z])|"
+    r"source.?code|fira.?code|cascadia.?code|code.?new.?roman|jetbrains|"
+    r"^cmtt|^sftt|^lmmono|^txtt|^pcrr|^nimbusmono|typewriter|^lmtt)",
     re.IGNORECASE,
 )
 

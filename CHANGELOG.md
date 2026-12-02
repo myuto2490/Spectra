@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-02
+
 ### 修正
 
 - 何度翻訳を再試行しても、特定の段落が原文のまま残る問題を修正しました（Issue #3）。Gemini が、まとめて送った段落（20 件ほど）を丸ごと英語のまま返すと、v0.4.5 から入れていた「英語のまま返った段落の個別の訳し直しは 3 件まで」の上限を超えるため、1 件も訳し直されず、再試行のたびに同じ段落を同じ形で送って同じ結果になっていました。英語のまま返った段落だけを、小さな塊（半分ずつ小さくなる）に分けて送り直すようにしました。API の回数は、1 回のまとめ送りにつき追加で最大 5 回までです。送り直しの途中で回数の上限や混雑のエラーが起きたときは、そこで止めて、訳せた分は残します。警告ログには、英語のまま・空・崩れの内訳を出します（論文の本文は出しません）
@@ -252,7 +254,7 @@
 **コマンドラインツール**
 - `spectra translate` / `spectra estimate` / `spectra key`
 
-[Unreleased]: https://github.com/myuto2490/Spectra/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/myuto2490/Spectra/compare/v0.5.1...HEAD
 [0.1.0]: https://github.com/myuto2490/Spectra/releases/tag/v0.1.0
 [0.1.1]: https://github.com/myuto2490/Spectra/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/myuto2490/Spectra/compare/v0.1.1...v0.1.2
@@ -270,3 +272,4 @@
 [0.4.6]: https://github.com/myuto2490/Spectra/compare/v0.4.5...v0.4.6
 [0.4.7]: https://github.com/myuto2490/Spectra/compare/v0.4.6...v0.4.7
 [0.5.0]: https://github.com/myuto2490/Spectra/compare/v0.4.7...v0.5.0
+[0.5.1]: https://github.com/myuto2490/Spectra/compare/v0.5.0...v0.5.1

@@ -1280,6 +1280,9 @@ def test_short_paper_first_page_body_starting_with_citations_is_translated():
         "and the new observations presented in this short note extend their measurements to the southern hemisphere.",
         "Smith, John; Doe, Kate; Lee, Mia showed that the haze forms high in the atmosphere, and the new maps "
         "presented here extend their measurements to the southern hemisphere over two seasons.",
+        # 段・ページをまたいで続く段落（末尾にピリオドが無い）
+        "Smith, Jane; Doe, Karl; Lee, Min showed that the clouds form deep in the atmosphere, and the new maps "
+        "presented here extend their measurements to the southern",
         "Earlier maps of the example planet (Smith, J. A., & Doe, K. B. 2015, ApJ, 12, 345-356; Lee, M. 2019, "
         "Icarus, 3, 10-20) measured the brightness temperature at several wavelengths and showed a warm pole.",
         "This short note describes new radio observations of the example planet. The data are calibrated with "
@@ -1296,6 +1299,6 @@ def test_short_paper_first_page_body_starting_with_citations_is_translated():
     for _ in range(2):
         doc.new_page(width=612, height=792).insert_textbox((72, 72, 540, 300), paras[3] * 4, fontsize=10, fontname="tiro")
     a = analyze_document(pymupdf.open("pdf", doc.tobytes()))
-    for needle in ("Smith, J.; Doe, K.", "Smith, John; Doe, Kate", "Earlier maps of", "This short note describes"):
+    for needle in ("Smith, J.; Doe, K.", "Smith, John; Doe, Kate", "Smith, Jane; Doe, Karl", "Earlier maps of", "This short note describes"):
         d = _find(a, needle)
         assert d.translate, (needle, d.skip)

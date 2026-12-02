@@ -88,6 +88,8 @@ _GIVEN = (
     r"[A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\u02bc-]+(?![.\w])"
     r"(?:\s+[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc.-]*)*"
 )
+# 小文字の語が 3 つ続く（文の一部）。段・ページをまたいで末尾にピリオドの無い段落も、文として見分ける
+_PROSE_RUN = re.compile(r"\b[a-z]{2,}\s+[a-z]{2,}\s+[a-z]{2,}\b")
 # 表紙の引用の書式の見出し（"Citation (APA) Smith, J., …"）。本文の文が参考文献の形に見えても、この見出しが無ければ当てない
 _CITATION_LABEL = re.compile(r"^\s*(?:citation|cite\s+(?:this|as)|how\s+to\s+cite|to\s+cite\s+this\s+\w+)\b", re.IGNORECASE)
 _AUTHOR_LIST = re.compile(rf"^\s*(?:{_NAME},\s+{_GIVEN}\s*;\s*){{2,}}{_NAME},\s+{_GIVEN}(?:\s|;|$)")
@@ -843,7 +845,8 @@ class DocumentClassifier:
         if b.page == 0 and not self.seen_abstract:
             # 表紙（機関リポジトリなど）の著者の並びと、引用の書式（"Citation (APA) Smith, J., … (2021). …"）。
             # 1 ページ目の概要より前だけで見る（本文には当てない）
-            if _AUTHOR_LIST.match(st.text) and not _SENTENCE.search(st.text):
+            names = _AUTHOR_LIST.match(st.text)
+            if names and not _SENTENCE.search(st.text) and not _PROSE_RUN.search(st.text, names.end()):
                 return SkipReason.AUTHORS
             if opts.skip_references and _CITATION_LABEL.match(st.text) and looks_like_references(st.text):
                 return SkipReason.REFERENCES

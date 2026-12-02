@@ -27,6 +27,7 @@ from .base import Translator, Usage
 from .errors import (
     AuthenticationError,
     MissingKeyError,
+    NetworkError,
     QuotaExceededError,
     RateLimitError,
     ServiceError,
@@ -37,10 +38,8 @@ log = logging.getLogger(__name__)
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 PROMPT_VERSION = 2  # 指示文を変えたら上げる（キャッシュを分けるため）
-# 英語のまま・空・崩れて返った項目がこの件数以下なら、1 件ずつ訳し直す（多ければ、小さく分けたバッチで送り直す）
-MAX_ITEM_RETRIES = 3
-# 1 つのバッチについて、訳し直しに使ってよい追加のリクエストの回数（無料枠を使いすぎないため）。
-# 長いバッチを丸ごと原文のまま返されても、分けて送れば訳せることが多い（Issue #3）
+# 1 つのバッチについて、英語のまま・空・崩れて返った項目の送り直しに使ってよい追加のリクエストの回数
+# （無料枠を使いすぎないため）。長いバッチを丸ごと原文のまま返されても、分けて送れば訳せることが多い（Issue #3）
 MAX_EXTRA_REQUESTS = 5
 
 
@@ -289,8 +288,14 @@ class GeminiTranslator(Translator):
             except Exception:
                 log.exception("notice handler failed")
 
-    def _translate_batch(self, texts: list[str], budget: list[int] | None = None) -> list[str | None]:
-        """budget: 訳し直しに使ってよい残りのリクエストの回数。分割したバッチどうしで共有し、元のバッチ全体で数える。"""
+    def _translate_batch(
+        self, texts: list[str], budget: list[int] | None = None, resending: bool = False
+    ) -> list[str | None]:
+        """budget: 訳し直しに使ってよい残りのリクエストの回数。分割したバッチどうしで共有し、元のバッチ全体で数える。
+
+        resending: 送り直しの中で呼ばれた。件数が合わない・ブロックされた応答を分けて送り直すときも、
+        budget から数える（送り直しでない最初のバッチは、これまでどおり回数を数えずに分ける）。
+        """
         if budget is None:
             budget = [MAX_EXTRA_REQUESTS]
         items = [{"id": i, "text": _unescape(t)} for i, t in enumerate(texts)]
@@ -325,30 +330,44 @@ class GeminiTranslator(Translator):
         if len(texts) == 1:
             log.warning("gemini: could not translate one item")
             return [None]
+        if resending:
+            if budget[0] < 2:
+                return [None] * len(texts)
+            budget[0] -= 2
         mid = len(texts) // 2
-        return self._translate_batch(texts[:mid], budget) + self._translate_batch(texts[mid:], budget)
+        return self._translate_batch(texts[:mid], budget, resending) + self._translate_batch(texts[mid:], budget, resending)
 
     def _resend(self, texts: list[str], result: list[str | None], bad: list[int], budget: list[int]) -> None:
         """崩れた・英語のまま・空で返った項目（bad）だけを送り直し、result を書き換える。
 
-        少なければ 1 件ずつ、多ければ（モデルが長いバッチを丸ごと原文のまま返したときなど）半分ずつに分けて送る。
-        分けたバッチでもまた多くが英語のまま返れば、さらに分ける。追加のリクエストは budget の回数までで、
-        送れなかった項目は訳せなかったもの（None）とする。空の項目は "" のまま残し、呼び出し側が決める。
+        bad を、残りの回数（budget）以下の数の塊に均等に分けて 1 回ずつ送る（少なければ 1 件ずつ）。
+        budget は、この送り直しの前に塊の数だけ減らすので、塊の中でまた英語のまま返った項目は、残りがあれば
+        さらに送り直し、なければ訳せなかったもの（None）とする。空の項目は "" のまま残し、呼び出し側が決める。
+        送り直しで回数の上限（429）・混雑・通信の失敗などが起きたら、そこで送り直しをやめる（最初の応答で
+        訳せた項目は捨てない。待ってから最初からやり直すと、訳せた項目まで送り直すことになるため）。
+        ここでの回数は 1 回の _translate_batch の中のもので、その外の再試行・モデルの切り替えで
+        バッチ全体を送り直すときは、また MAX_EXTRA_REQUESTS 回から数える。
         """
-        if len(bad) <= MAX_ITEM_RETRIES:
-            groups = [[i] for i in bad]
-        else:
-            mid = len(bad) // 2
-            groups = [bad[:mid], bad[mid:]]
+        n = min(budget[0], len(bad))
+        size = math.ceil(len(bad) / n) if n else 0
+        groups = [bad[k : k + size] for k in range(0, len(bad), size)] if n else []
+        budget[0] -= len(groups)
+        sent: set[int] = set()
         for group in groups:
-            if budget[0] <= 0:
-                for i in group:
-                    if result[i] is not None and result[i].strip():
-                        result[i] = None  # 英語のまま返った項目
-                continue
-            budget[0] -= 1
-            for i, t in zip(group, self._translate_batch([texts[i] for i in group], budget)):
+            try:
+                answers = self._translate_batch([texts[i] for i in group], budget, resending=True)
+            except (RateLimitError, ServiceError, NetworkError, ModelUnavailableError, QuotaExceededError,
+                    httpx.TimeoutException, httpx.TransportError) as e:
+                if isinstance(e, QuotaExceededError) and self.key is not None and self.quota is not None:
+                    self.quota.mark(self.key.id, self.model)
+                log.warning("gemini: stopped resending items after %s", type(e).__name__)
+                break
+            for i, t in zip(group, answers):
                 result[i] = t
+            sent.update(group)
+        for i in bad:
+            if i not in sent and result[i] is not None and result[i].strip():
+                result[i] = None  # 送り直せなかった、英語のまま返った項目
 
     def _log_bad(self, texts: list[str], result: list[str | None], bad: list[int]) -> None:
         """訳せなかった項目の内訳をログに出す（段落の中身は出さない）。

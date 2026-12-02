@@ -83,7 +83,13 @@ _NUMBERED_SECTION = re.compile(r"^\s*\d{1,2}(\.\d{1,2}){0,3}\.?\s*[A-Z][a-z]")
 _PARTICLE = r"(?:van|von|der|den|de|del|della|da|di|du|la|le|ter|ten|dos|das)\s+"
 _CAP_WORD = r"[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc-]+"
 _NAME = rf"(?:{_PARTICLE})*{_CAP_WORD}(?:\s+(?:{_PARTICLE})*{_CAP_WORD})*"  # "De Pater" "van der Berg" "Luszcz-Cook"
-_GIVEN = r"[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc.-]*(?:\s+[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc.-]*)*"
+# 名は綴った語で始まる（"Joshua" "Edward M."）。本文の引用は頭文字（"Smith, J.; Doe, K."）なので当たらない
+_GIVEN = (
+    r"[A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\u02bc-]+(?![.\w])"
+    r"(?:\s+[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc.-]*)*"
+)
+# 表紙の引用の書式の見出し（"Citation (APA) Smith, J., …"）。本文の文が参考文献の形に見えても、この見出しが無ければ当てない
+_CITATION_LABEL = re.compile(r"^\s*(?:citation|cite\s+(?:this|as)|how\s+to\s+cite|to\s+cite\s+this\s+\w+)\b", re.IGNORECASE)
 _AUTHOR_LIST = re.compile(rf"^\s*(?:{_NAME},\s+{_GIVEN}\s*;\s*){{2,}}{_NAME},\s+{_GIVEN}(?:\s|;|$)")
 _REFERENCES = re.compile(
     r"^\s*(\d+\.?|[ivx]+\.)?\s*(references|bibliography|literature\s+cited|works\s+cited|参考文献)\s*$",
@@ -837,9 +843,9 @@ class DocumentClassifier:
         if b.page == 0 and not self.seen_abstract:
             # 表紙（機関リポジトリなど）の著者の並びと、引用の書式（"Citation (APA) Smith, J., … (2021). …"）。
             # 1 ページ目の概要より前だけで見る（本文には当てない）
-            if _AUTHOR_LIST.match(st.text):
+            if _AUTHOR_LIST.match(st.text) and not _SENTENCE.search(st.text):
                 return SkipReason.AUTHORS
-            if opts.skip_references and looks_like_references(st.text):
+            if opts.skip_references and _CITATION_LABEL.match(st.text) and looks_like_references(st.text):
                 return SkipReason.REFERENCES
             if _ABSTRACT.match(st.text):
                 self.seen_abstract = True

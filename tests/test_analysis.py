@@ -1270,3 +1270,32 @@ def test_first_page_prose_with_names_and_citations_is_still_translated():
         page.insert_text((60, 100 + 12 * i), line, fontname="helv", fontsize=10)
     a = analyze_document(pymupdf.open("pdf", doc.tobytes()))
     assert _find(a, "As shown by Smith").translate
+
+
+def test_short_paper_first_page_body_starting_with_citations_is_translated():
+    # 概要の見出しも番号付きの節も無い短い論文の 1 ページ目。引用で始まる本文・参考文献の形の引用を含む本文は、
+    # 表紙の著者の並び・引用の書式（機関リポジトリ）と取り違えず、訳す
+    paras = [
+        "Smith, J.; Doe, K.; Lee, M. showed that the haze forms high in the atmosphere of the example planet, "
+        "and the new observations presented in this short note extend their measurements to the southern hemisphere.",
+        "Smith, John; Doe, Kate; Lee, Mia showed that the haze forms high in the atmosphere, and the new maps "
+        "presented here extend their measurements to the southern hemisphere over two seasons.",
+        "Earlier maps of the example planet (Smith, J. A., & Doe, K. B. 2015, ApJ, 12, 345-356; Lee, M. 2019, "
+        "Icarus, 3, 10-20) measured the brightness temperature at several wavelengths and showed a warm pole.",
+        "This short note describes new radio observations of the example planet. The data are calibrated with "
+        "standard tools and the maps are compared with models of the deep atmosphere.",
+    ]
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_textbox((72, 60, 540, 100), "A Short Note on the Example Planet", fontsize=18, fontname="tibo", align=1)
+    page.insert_textbox((72, 105, 540, 125), "Alice Example and Bob Sample", fontsize=11, fontname="tiro", align=1)
+    y = 150
+    for p in paras:
+        page.insert_textbox((72, y, 540, y + 80), p, fontsize=10, fontname="tiro")
+        y += 90
+    for _ in range(2):
+        doc.new_page(width=612, height=792).insert_textbox((72, 72, 540, 300), paras[3] * 4, fontsize=10, fontname="tiro")
+    a = analyze_document(pymupdf.open("pdf", doc.tobytes()))
+    for needle in ("Smith, J.; Doe, K.", "Smith, John; Doe, Kate", "Earlier maps of", "This short note describes"):
+        d = _find(a, needle)
+        assert d.translate, (needle, d.skip)

@@ -1194,3 +1194,25 @@ def test_numbered_bold_heading_on_every_page_is_not_a_running_header():
 
 def _find_on(pa, needle):
     return next(d for d in pa.decisions if needle in d.block.text)
+
+
+def test_body_in_arial_unicode_is_translated_not_code():
+    # Word などで Arial Unicode MS（・Lucida Sans Unicode）で組んだ本文。フォント名の "Unicode" の "code" で
+    # 等幅（コード）と判定すると、本文が丸ごと訳されなくなっていた
+    for base in ("APZZPJ+ArialUnicodeMS", "LucidaSansUnicode"):
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        lines = [
+            "Observations of the planet were obtained with the array in several",
+            "configurations, and the resulting maps were compared with models of",
+            "the deep atmosphere to constrain the abundance of trace species.",
+        ]
+        for i, line in enumerate(lines):
+            page.insert_text((60, 100 + 13 * i), line, fontname="helv", fontsize=10)
+        for xref, _, _, name, *_ in page.get_fonts():
+            if "Helvetica" in name:
+                doc.xref_set_key(xref, "BaseFont", f"/{base}")
+        doc = pymupdf.open("pdf", doc.tobytes())
+        a = analyze_document(doc)
+        d = _find(a, "Observations of the planet")
+        assert d.translate, (base, d.skip)

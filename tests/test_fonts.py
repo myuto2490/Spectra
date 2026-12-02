@@ -48,12 +48,26 @@ def test_mono_and_sans():
     assert is_sans_font("Helvetica-Bold") and not is_sans_font("Times-Roman")
 
 
-@pytest.mark.parametrize("font", ["SourceCodePro-Regular", "FiraCode-Retina", "CMTT10", "Courier", "CodeNewRoman", "ABCDEF+SourceCodePro"])
+@pytest.mark.parametrize(
+    "font",
+    [
+        "SourceCodePro-Regular", "FiraCode-Retina", "CMTT10", "Courier", "CodeNewRoman", "ABCDEF+SourceCodePro",
+        "CascadiaCode-Regular", "JetBrainsMono-Regular", "Monaco", "Hack-Regular", "Menlo-Regular", "Consolas",
+        "Inconsolata", "DejaVuSansMono", "LiberationMono", "SFTT1000", "LMMono10-Regular",
+        "Cousine", "Iosevka", "AnonymousPro", "LucidaConsole", "PTMono-Regular", "CourierNewPSMT",
+    ],
+)
 def test_code_fonts_are_mono(font):
     assert is_mono_font(font)
 
 
-@pytest.mark.parametrize("font", ["ArialUnicodeMS", "APZZPJ+ArialUnicodeMS", "LucidaSansUnicode", "Lucida Sans Unicode"])
+@pytest.mark.parametrize(
+    "font",
+    [
+        "ArialUnicodeMS", "APZZPJ+ArialUnicodeMS", "LucidaSansUnicode", "Lucida Sans Unicode",
+        "Code2000", "EncodeSans-Regular", "Barcode39", "QRCode", "Codex", "Decoder", "Hackney", "Times-Roman",
+    ],
+)
 def test_unicode_fonts_are_not_mono(font):
     # "Unicode" の "code" で等幅と判定すると、これらのフォントで組んだ本文が「コード」として訳されない
     assert not is_mono_font(font)

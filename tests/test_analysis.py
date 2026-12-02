@@ -1194,3 +1194,111 @@ def test_numbered_bold_heading_on_every_page_is_not_a_running_header():
 
 def _find_on(pa, needle):
     return next(d for d in pa.decisions if needle in d.block.text)
+
+
+def test_body_in_arial_unicode_is_translated_not_code():
+    # Word などで Arial Unicode MS（・Lucida Sans Unicode）で組んだ本文。フォント名の "Unicode" の "code" で
+    # 等幅（コード）と判定すると、本文が丸ごと訳されなくなっていた
+    for base in ("APZZPJ+ArialUnicodeMS", "LucidaSansUnicode"):
+        doc = pymupdf.open()
+        page = doc.new_page(width=595, height=842)
+        lines = [
+            "Observations of the planet were obtained with the array in several",
+            "configurations, and the resulting maps were compared with models of",
+            "the deep atmosphere to constrain the abundance of trace species.",
+        ]
+        for i, line in enumerate(lines):
+            page.insert_text((60, 100 + 13 * i), line, fontname="helv", fontsize=10)
+        for xref, _, _, name, *_ in page.get_fonts():
+            if "Helvetica" in name:
+                doc.xref_set_key(xref, "BaseFont", f"/{base}")
+        doc = pymupdf.open("pdf", doc.tobytes())
+        a = analyze_document(doc)
+        d = _find(a, "Observations of the planet")
+        assert d.translate, (base, d.skip)
+
+
+def _repository_cover() -> pymupdf.Document:
+    """機関リポジトリが付ける表紙（作り物）：機関名・題名・「姓, 名」をセミコロンで並べた著者・APA の引用・定型文。"""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    y = 100
+    blocks = [
+        ["Example Institute of Technology"],
+        ["Layered clouds on a cold planet observed at radio wavelengths"],
+        ["Rivera, Elena; Okafor, Chidi; Van der Berg, Anna M.; Lindqvist, Maja", "DOI 10.5555/demo.2021.008"],
+        ["Citation (APA) Rivera, E., Okafor, C., Van der Berg, A. M., & Lindqvist, M. (2021). Layered clouds",
+         "on a cold planet observed at radio wavelengths. Example Letters, 2(3), Article 105.",
+         "https://doi.org/10.5555/demo.2021.008"],
+        ["Important note To cite this publication, please use the final published version (if applicable).",
+         "Please check the document version above."],
+    ]
+    for lines in blocks:
+        for line in lines:
+            page.insert_text((60, y), line, fontname="helv", fontsize=9)
+            y += 11
+        y += 30
+    page2 = doc.new_page(width=595, height=842)
+    for i, line in enumerate(["The deep atmosphere of the planet was observed with the array, and the",
+                              "maps were compared with models to constrain the abundance of species."]):
+        page2.insert_text((60, 100 + 12 * i), line, fontname="helv", fontsize=9)
+    return pymupdf.open("pdf", doc.tobytes())
+
+
+def test_repository_cover_keeps_author_list_and_citation():
+    a = analyze_document(_repository_cover())
+    assert _find(a, "Rivera, Elena; Okafor").skip == SkipReason.AUTHORS
+    assert _find(a, "Citation (APA)").skip == SkipReason.REFERENCES
+    assert _find(a, "Important note").translate  # 定型文は訳す
+    assert _find(a, "deep atmosphere").translate
+    # 参考文献も訳す設定なら、引用の書式も訳す
+    a = analyze_document(_repository_cover(), AnalysisOptions(skip_references=False))
+    assert _find(a, "Citation (APA)").translate
+
+
+def test_first_page_prose_with_names_and_citations_is_still_translated():
+    # 概要の無い 1 ページ目の本文。人名・年・巻号を含んでも、文なので著者・参考文献にしない
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    lines = [
+        "As shown by Smith, J., & Doe, J. (2020) in Example Letters, 2(3), 10-20, the deep",
+        "atmosphere was warmer than we expected, which suggests that the clouds are thin.",
+        "Earlier work (Moses, 1992; Romani et al., 1993; Lee, 2001) reached the same conclusion",
+        "for the upper troposphere, although the data were sparse at that time.",
+    ]
+    for i, line in enumerate(lines):
+        page.insert_text((60, 100 + 12 * i), line, fontname="helv", fontsize=10)
+    a = analyze_document(pymupdf.open("pdf", doc.tobytes()))
+    assert _find(a, "As shown by Smith").translate
+
+
+def test_short_paper_first_page_body_starting_with_citations_is_translated():
+    # 概要の見出しも番号付きの節も無い短い論文の 1 ページ目。引用で始まる本文・参考文献の形の引用を含む本文は、
+    # 表紙の著者の並び・引用の書式（機関リポジトリ）と取り違えず、訳す
+    paras = [
+        "Smith, J.; Doe, K.; Lee, M. showed that the haze forms high in the atmosphere of the example planet, "
+        "and the new observations presented in this short note extend their measurements to the southern hemisphere.",
+        "Smith, John; Doe, Kate; Lee, Mia showed that the haze forms high in the atmosphere, and the new maps "
+        "presented here extend their measurements to the southern hemisphere over two seasons.",
+        # 段・ページをまたいで続く段落（末尾にピリオドが無い）
+        "Smith, Jane; Doe, Karl; Lee, Min showed that the clouds form deep in the atmosphere, and the new maps "
+        "presented here extend their measurements to the southern",
+        "Earlier maps of the example planet (Smith, J. A., & Doe, K. B. 2015, ApJ, 12, 345-356; Lee, M. 2019, "
+        "Icarus, 3, 10-20) measured the brightness temperature at several wavelengths and showed a warm pole.",
+        "This short note describes new radio observations of the example planet. The data are calibrated with "
+        "standard tools and the maps are compared with models of the deep atmosphere.",
+    ]
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    page.insert_textbox((72, 60, 540, 100), "A Short Note on the Example Planet", fontsize=18, fontname="tibo", align=1)
+    page.insert_textbox((72, 105, 540, 125), "Alice Example and Bob Sample", fontsize=11, fontname="tiro", align=1)
+    y = 150
+    for p in paras:
+        page.insert_textbox((72, y, 540, y + 80), p, fontsize=10, fontname="tiro")
+        y += 90
+    for _ in range(2):
+        doc.new_page(width=612, height=792).insert_textbox((72, 72, 540, 300), paras[3] * 4, fontsize=10, fontname="tiro")
+    a = analyze_document(pymupdf.open("pdf", doc.tobytes()))
+    for needle in ("Smith, J.; Doe, K.", "Smith, John; Doe, Kate", "Smith, Jane; Doe, Karl", "Earlier maps of", "This short note describes"):
+        d = _find(a, needle)
+        assert d.translate, (needle, d.skip)

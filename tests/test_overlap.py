@@ -329,13 +329,6 @@ def test_references_are_not_text_to_translate():
     assert not looks_like_references(_PROSE[0])
 
 
-def test_many_items_back_in_english_are_not_retried_one_by_one():
-    t, calls = _counting_gemini(lambda text, n: text)  # すべて英語のまま返す
-    out = t.translate(_SENTENCES)
-    assert calls == [10]  # 以前は 1 + 10 回
-    assert out == [None] * 10
-
-
 def test_a_few_items_back_in_english_are_retried_once_each():
     english = set(_SENTENCES[:3])
     t, calls = _counting_gemini(lambda text, n: text if text in english and n == 1 else "訳文。")
@@ -371,22 +364,3 @@ def test_prose_with_names_and_ranges_is_not_references():
     # 参考文献とは関係なく v0.4.3 から「訳す語の少ない段落」の扱い）
     for src in _NOT_REFERENCES[:3] + _NOT_REFERENCES[4:]:
         assert looks_untranslated(src, src), src
-
-
-def test_retry_limit_is_shared_by_split_batches():
-    from test_translators import gemini, gemini_reply
-
-    calls: list[int] = []
-
-    def handler(req):
-        items = json.loads(json.loads(req.content)["contents"][0]["parts"][0]["text"])
-        calls.append(len(items))
-        if len(calls) == 1:
-            return gemini_reply([{"id": 0, "text": "訳文。"}])  # 件数が合わない → 半分に分けて送り直す
-        return gemini_reply([{"id": i, "text": it["text"]} for i, it in enumerate(items)])  # 英語のまま
-
-    out = gemini(handler).translate(_SENTENCES[:4])
-    # 分けた 2 回（2 件ずつ）で英語のまま返った 4 件のうち、1 件ずつ訳し直すのは全体で 3 件まで
-    assert calls[:3] == [4, 2, 2] or calls[:2] == [4, 2]
-    assert sum(1 for n in calls if n == 1) <= 3
-    assert out == [None] * 4

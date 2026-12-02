@@ -35,6 +35,7 @@ from .models import (
     rect_intersect,
 )
 from .options import AnalysisOptions
+from .textnorm import looks_like_references
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’\-]*[A-Za-z]")
 # 数式中の関数名は単語として数えない（"cos φ (3)" のような数式の断片を文章と誤認しないため）
@@ -77,6 +78,21 @@ _ABSTRACT_HEADING = re.compile(r"^\s*(abstract|summary)\s*[.:—-]?\s*$", re.IGN
 _SENTENCE = re.compile(r"[a-z]{2,}[,;]?\s+[a-z]{2,}\s+[a-z]{2,}.*[.]\s*$")
 # 番号付きの節見出し（"6.1 Microphysical ..." "2. Methods"）。1 ページ目でこれが出たら、題名・著者の並びは終わり
 _NUMBERED_SECTION = re.compile(r"^\s*\d{1,2}(\.\d{1,2}){0,3}\.?\s*[A-Z][a-z]")
+# 機関リポジトリの表紙などの、セミコロンで区切った「姓, 名」の著者の並び（3 人以上）：
+# "Smith, John; De Pater, Imke; Luszcz-Cook, Statia"。本文の引用 "(Moses, 1992; …)" は年があるので当たらない
+_PARTICLE = r"(?:van|von|der|den|de|del|della|da|di|du|la|le|ter|ten|dos|das)\s+"
+_CAP_WORD = r"[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc-]+"
+_NAME = rf"(?:{_PARTICLE})*{_CAP_WORD}(?:\s+(?:{_PARTICLE})*{_CAP_WORD})*"  # "De Pater" "van der Berg" "Luszcz-Cook"
+# 名は綴った語で始まる（"Joshua" "Edward M."）。本文の引用は頭文字（"Smith, J.; Doe, K."）なので当たらない
+_GIVEN = (
+    r"[A-Z\u00c0-\u00de][a-z\u00df-\u00ff'\u2019\u02bc-]+(?![.\w])"
+    r"(?:\s+[A-Z\u00c0-\u00de][A-Za-z\u00c0-\u00ff'\u2019\u02bc.-]*)*"
+)
+# 小文字の語が 3 つ続く（文の一部）。段・ページをまたいで末尾にピリオドの無い段落も、文として見分ける
+_PROSE_RUN = re.compile(r"\b[a-z]{2,}\s+[a-z]{2,}\s+[a-z]{2,}\b")
+# 表紙の引用の書式の見出し（"Citation (APA) Smith, J., …"）。本文の文が参考文献の形に見えても、この見出しが無ければ当てない
+_CITATION_LABEL = re.compile(r"^\s*(?:citation|cite\s+(?:this|as)|how\s+to\s+cite|to\s+cite\s+this\s+\w+)\b", re.IGNORECASE)
+_AUTHOR_LIST = re.compile(rf"^\s*(?:{_NAME},\s+{_GIVEN}\s*;\s*){{2,}}{_NAME},\s+{_GIVEN}(?:\s|;|$)")
 _REFERENCES = re.compile(
     r"^\s*(\d+\.?|[ivx]+\.)?\s*(references|bibliography|literature\s+cited|works\s+cited|参考文献)\s*$",
     re.IGNORECASE,
@@ -827,6 +843,13 @@ class DocumentClassifier:
             return SkipReason.RUNNING_HEADER
 
         if b.page == 0 and not self.seen_abstract:
+            # 表紙（機関リポジトリなど）の著者の並びと、引用の書式（"Citation (APA) Smith, J., … (2021). …"）。
+            # 1 ページ目の概要より前だけで見る（本文には当てない）
+            names = _AUTHOR_LIST.match(st.text)
+            if names and not _SENTENCE.search(st.text) and not _PROSE_RUN.search(st.text, names.end()):
+                return SkipReason.AUTHORS
+            if opts.skip_references and _CITATION_LABEL.match(st.text) and looks_like_references(st.text):
+                return SkipReason.REFERENCES
             if _ABSTRACT.match(st.text):
                 self.seen_abstract = True
             elif kind == BlockKind.HEADING and self.seen_title and _NUMBERED_SECTION.match(st.text):

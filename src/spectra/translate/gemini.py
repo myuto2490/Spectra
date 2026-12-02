@@ -22,7 +22,7 @@ import httpx
 
 from ..core.markup import placeholder
 from ..core.options import Formality, TranslateOptions
-from ..core.textnorm import is_degenerate, looks_untranslated
+from ..core.textnorm import is_degenerate, looks_untranslated, needs_translation
 from .base import Translator, Usage
 from .errors import (
     AuthenticationError,
@@ -37,8 +37,11 @@ log = logging.getLogger(__name__)
 
 API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 PROMPT_VERSION = 2  # 指示文を変えたら上げる（キャッシュを分けるため）
-# 1 回のバッチで、英語のまま・空・崩れて返った項目を 1 件ずつ訳し直す上限（超えたら 1 件も訳し直さない）
+# 英語のまま・空・崩れて返った項目がこの件数以下なら、1 件ずつ訳し直す（多ければ、小さく分けたバッチで送り直す）
 MAX_ITEM_RETRIES = 3
+# 1 つのバッチについて、訳し直しに使ってよい追加のリクエストの回数（無料枠を使いすぎないため）。
+# 長いバッチを丸ごと原文のまま返されても、分けて送れば訳せることが多い（Issue #3）
+MAX_EXTRA_REQUESTS = 5
 
 
 
@@ -287,9 +290,9 @@ class GeminiTranslator(Translator):
                 log.exception("notice handler failed")
 
     def _translate_batch(self, texts: list[str], budget: list[int] | None = None) -> list[str | None]:
-        """budget: 1 件ずつ訳し直してよい残りの件数。分割したバッチどうしで共有し、元のバッチ全体で数える。"""
+        """budget: 訳し直しに使ってよい残りのリクエストの回数。分割したバッチどうしで共有し、元のバッチ全体で数える。"""
         if budget is None:
-            budget = [MAX_ITEM_RETRIES]
+            budget = [MAX_EXTRA_REQUESTS]
         items = [{"id": i, "text": _unescape(t)} for i, t in enumerate(texts)]
         try:
             result = self._request(items)
@@ -301,19 +304,10 @@ class GeminiTranslator(Translator):
             self._good_response()
         if result is not None and len(result) == len(texts):
             if len(texts) > 1:
-                # 崩れた項目・英語の文を英語のまま返した項目・空で返した項目は、1 件ずつ訳し直す。
-                # ただし多いとき（そのモデルが続けて英語のまま返しているなど）は、訳し直しても同じ結果に
-                # なりやすく、リクエストの回数（無料枠）を使うだけなので、訳し直さずに訳せなかったものとする
                 bad = [i for i, (s, t) in enumerate(zip(texts, result)) if t is None or not t.strip() or looks_untranslated(s, t)]
-                if len(bad) > budget[0]:
-                    log.warning("gemini: %d of %d items came back untranslated, empty or garbled; not retrying them one by one", len(bad), len(texts))
-                    for i in bad:
-                        if result[i] is not None and result[i].strip():
-                            result[i] = None  # 英語のまま返った項目（空の項目は "" のまま呼び出し側が決める）
-                    return result
-                budget[0] -= len(bad)
-                for i in bad:
-                    result[i] = self._translate_batch([texts[i]], budget)[0]
+                if bad:
+                    self._log_bad(texts, result, bad)
+                    self._resend(texts, result, bad, budget)
                 return result
             # 1 件で送っても駄目だった（段落の中身はログに出さない）。
             # 空の答えは "" のまま返し、原文として確定してよいかは呼び出し側（translate_texts）が決める
@@ -333,6 +327,47 @@ class GeminiTranslator(Translator):
             return [None]
         mid = len(texts) // 2
         return self._translate_batch(texts[:mid], budget) + self._translate_batch(texts[mid:], budget)
+
+    def _resend(self, texts: list[str], result: list[str | None], bad: list[int], budget: list[int]) -> None:
+        """崩れた・英語のまま・空で返った項目（bad）だけを送り直し、result を書き換える。
+
+        少なければ 1 件ずつ、多ければ（モデルが長いバッチを丸ごと原文のまま返したときなど）半分ずつに分けて送る。
+        分けたバッチでもまた多くが英語のまま返れば、さらに分ける。追加のリクエストは budget の回数までで、
+        送れなかった項目は訳せなかったもの（None）とする。空の項目は "" のまま残し、呼び出し側が決める。
+        """
+        if len(bad) <= MAX_ITEM_RETRIES:
+            groups = [[i] for i in bad]
+        else:
+            mid = len(bad) // 2
+            groups = [bad[:mid], bad[mid:]]
+        for group in groups:
+            if budget[0] <= 0:
+                for i in group:
+                    if result[i] is not None and result[i].strip():
+                        result[i] = None  # 英語のまま返った項目
+                continue
+            budget[0] -= 1
+            for i, t in zip(group, self._translate_batch([texts[i] for i in group], budget)):
+                result[i] = t
+
+    def _log_bad(self, texts: list[str], result: list[str | None], bad: list[int]) -> None:
+        """訳せなかった項目の内訳をログに出す（段落の中身は出さない）。
+
+        訳す語の無い項目（needs_translation が偽）は原文のまま返るのが正常なので、バッチ全体が原文のまま
+        返ったか（whole batch）は、訳すべき項目が 1 件も訳されていないかで見る。
+        """
+        echoed = sum(1 for i in bad if result[i] is not None and result[i] == texts[i])
+        empty = sum(1 for i in bad if result[i] is not None and not result[i].strip())
+        garbled = sum(1 for i in bad if result[i] is None)
+        english = len(bad) - echoed - empty - garbled
+        needed = [i for i, s in enumerate(texts) if needs_translation(s)]
+        whole = bool(needed) and set(needed) <= set(bad)
+        log.warning(
+            "gemini: %d of %d items came back untranslated (echoed %d, other English %d, empty %d, garbled %d%s); "
+            "model=%s, batch of %d chars",
+            len(bad), len(texts), echoed, english, empty, garbled, "; whole batch" if whole else "",
+            self.model, sum(len(t) for t in texts),
+        )
 
     def _request(self, items: list[dict]) -> list[str | None] | None:
         config: dict = {

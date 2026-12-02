@@ -7,10 +7,12 @@
 import json
 import logging
 
+import pytest
 from test_overlap import _SENTENCES, _counting_gemini
 
 from spectra.translate import gemini as gemini_module
 from spectra.translate.cache import TranslationCache
+from spectra.translate.errors import TranslatorError
 from spectra.translate.service import translate_texts
 
 
@@ -133,3 +135,27 @@ def test_malformed_answers_while_resending_count_against_the_limit():
     out = gemini(handler).translate(_LONG_BATCH)
     assert calls[0] == 20 and len(calls) - 1 <= gemini_module.MAX_EXTRA_REQUESTS
     assert all(o is None or o == "訳文。" for o in out)
+
+
+@pytest.mark.parametrize("limit", [1, 3, 5, 12])
+def test_every_retry_makes_progress_when_the_model_echoes_batches_above_a_size(tmp_path, limit):
+    """limit 件を超えるバッチは丸ごと原文のまま返すモデルでも、訳し直すたびに訳せた段落が増え、いずれ訳しきる。
+
+    均等な塊（26 件なら 6, 6, 6, 6, 2）だと、塊が limit より大きいと毎回すべて原文のまま返り、
+    何度訳し直しても進まなかった（Issue #3 と同じ症状）。
+    """
+    texts = [f"The example paragraph {i} describes how the observed brightness changes with latitude." for i in range(26)]
+    t, calls = _echo_large_batches(limit)
+    cache = TranslationCache(tmp_path / "cache.db")
+    done: dict = {}
+    for _ in range(40):
+        before, sent = len(done), len(calls)
+        try:
+            done = translate_texts(texts, t, cache)
+        except TranslatorError as e:
+            done = getattr(e, "results", None) or {}
+        assert len(calls) - sent <= 1 + gemini_module.MAX_EXTRA_REQUESTS  # 1 回の訳し直しで送る回数の上限
+        if len(done) == len(texts):
+            break
+        assert len(done) > before, (limit, len(done))
+    assert len(done) == len(texts)

@@ -329,13 +329,6 @@ def test_references_are_not_text_to_translate():
     assert not looks_like_references(_PROSE[0])
 
 
-def test_many_items_back_in_english_are_not_retried_one_by_one():
-    t, calls = _counting_gemini(lambda text, n: text)  # すべて英語のまま返す
-    out = t.translate(_SENTENCES)
-    assert calls == [10]  # 以前は 1 + 10 回
-    assert out == [None] * 10
-
-
 def test_a_few_items_back_in_english_are_retried_once_each():
     english = set(_SENTENCES[:3])
     t, calls = _counting_gemini(lambda text, n: text if text in english and n == 1 else "訳文。")

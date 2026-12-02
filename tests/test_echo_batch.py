@@ -43,7 +43,8 @@ def _echo_large_batches(limit):
 def test_whole_batch_echo_is_resent_in_smaller_batches():
     t, calls = _echo_large_batches(10)
     out = t.translate(_LONG_BATCH)
-    assert calls == [20, 10, 10]  # 以前は [20] で、20 件とも原文のまま
+    # 残りの回数（5）の塊に均等に分けて、1 回で送り直す（以前は [20] で、20 件とも原文のまま）
+    assert calls == [20, 4, 4, 4, 4, 4]
     assert all(o and o.startswith("訳文") for o in out)
 
 
@@ -66,3 +67,69 @@ def test_echo_is_logged_with_counts_but_without_text(caplog):
     first = caplog.records[0].getMessage()
     assert "20 of 20" in first and "echoed 20" in first and "whole batch" in first
     assert not any("example paragraph" in r.getMessage() for r in caplog.records)  # 段落の中身はログに出さない
+
+
+def test_resend_budget_is_shared_by_split_batches(monkeypatch):
+    """件数が合わない応答で 2 件 + 2 件に分けたとき、どちらも英語のままなら、送り直しは 2 つの合計で上限まで。"""
+    from test_translators import gemini, gemini_reply
+
+    monkeypatch.setattr(gemini_module, "MAX_EXTRA_REQUESTS", 2)
+    calls: list[int] = []
+
+    def handler(req):
+        items = json.loads(json.loads(req.content)["contents"][0]["parts"][0]["text"])
+        calls.append(len(items))
+        if len(calls) == 1:
+            return gemini_reply([{"id": 0, "text": "訳文。"}])  # 件数が合わない → 半分に分けて送り直す
+        return gemini_reply([{"id": i, "text": it["text"]} for i, it in enumerate(items)])  # 英語のまま
+
+    out = gemini(handler).translate(_SENTENCES[:4])
+    assert calls[:2] == [4, 2]
+    assert calls.count(1) == 2  # 分けた 2 つで共有しなければ 4 回
+    assert out == [None] * 4
+
+
+def _echo_then_error(status):
+    """1 回目は原文のまま返し、2 回目以降は status（429・503）を返す Gemini を模す。"""
+    import httpx
+    from test_translators import gemini, gemini_reply
+
+    calls: list[int] = []
+
+    def handler(req):
+        items = json.loads(json.loads(req.content)["contents"][0]["parts"][0]["text"])
+        calls.append(len(items))
+        if len(calls) == 1:
+            return gemini_reply([{"id": i, "text": it["text"] if i else "訳文。"} for i, it in enumerate(items)])
+        return httpx.Response(status, json={"error": {"code": status, "status": "UNAVAILABLE", "message": "busy"}})
+
+    return gemini(handler, auto_fallback=False), calls
+
+
+def test_rate_limit_while_resending_keeps_the_first_answer():
+    for status in (429, 503):
+        t, calls = _echo_then_error(status)
+        out = t.translate(_LONG_BATCH[:10])
+        # 送り直しの 1 回目で止める。最初の応答（訳せた 1 件）は捨てず、バッチ全体を送り直さない
+        assert calls == [10, 2], (status, calls)
+        assert out == ["訳文。"] + [None] * 9
+
+
+def test_malformed_answers_while_resending_count_against_the_limit():
+    """送り直しの応答が件数の合わないものでも、分けて送るリクエストを上限から数える（際限なく分けない）。"""
+    from test_translators import gemini, gemini_reply
+
+    calls: list[int] = []
+
+    def handler(req):
+        items = json.loads(json.loads(req.content)["contents"][0]["parts"][0]["text"])
+        calls.append(len(items))
+        if len(calls) == 1:
+            return gemini_reply([{"id": i, "text": it["text"]} for i, it in enumerate(items)])  # 英語のまま
+        if len(items) > 1:
+            return gemini_reply([{"id": 0, "text": "訳文。"}])  # 件数が合わない
+        return gemini_reply([{"id": 0, "text": "訳文。"}])
+
+    out = gemini(handler).translate(_LONG_BATCH)
+    assert calls[0] == 20 and len(calls) - 1 <= gemini_module.MAX_EXTRA_REQUESTS
+    assert all(o is None or o == "訳文。" for o in out)

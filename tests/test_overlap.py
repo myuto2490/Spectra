@@ -364,24 +364,3 @@ def test_prose_with_names_and_ranges_is_not_references():
     # 参考文献とは関係なく v0.4.3 から「訳す語の少ない段落」の扱い）
     for src in _NOT_REFERENCES[:3] + _NOT_REFERENCES[4:]:
         assert looks_untranslated(src, src), src
-
-
-def test_retry_limit_is_shared_by_split_batches():
-    from test_translators import gemini, gemini_reply
-
-    calls: list[int] = []
-
-    def handler(req):
-        items = json.loads(json.loads(req.content)["contents"][0]["parts"][0]["text"])
-        calls.append(len(items))
-        if len(calls) == 1:
-            return gemini_reply([{"id": 0, "text": "訳文。"}])  # 件数が合わない → 半分に分けて送り直す
-        return gemini_reply([{"id": i, "text": it["text"]} for i, it in enumerate(items)])  # 英語のまま
-
-    out = gemini(handler).translate(_SENTENCES[:4])
-    # 分けた 2 回（2 件ずつ）で英語のまま返った 4 件を訳し直すリクエストは、全体で MAX_EXTRA_REQUESTS 回まで
-    from spectra.translate.gemini import MAX_EXTRA_REQUESTS
-
-    assert calls[:3] == [4, 2, 2] or calls[:2] == [4, 2]
-    assert len(calls) - 3 <= MAX_EXTRA_REQUESTS
-    assert out == [None] * 4

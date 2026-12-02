@@ -45,8 +45,8 @@ def _echo_large_batches(limit):
 def test_whole_batch_echo_is_resent_in_smaller_batches():
     t, calls = _echo_large_batches(10)
     out = t.translate(_LONG_BATCH)
-    # 残りの回数（5）の塊に均等に分けて、1 回で送り直す（以前は [20] で、20 件とも原文のまま）
-    assert calls == [20, 4, 4, 4, 4, 4]
+    # 残りの回数（5）以下の、半分ずつ小さくなる塊に分けて送り直す（以前は [20] で、20 件とも原文のまま）
+    assert calls == [20, 10, 5, 3, 1, 1]
     assert all(o and o.startswith("訳文") for o in out)
 
 
@@ -113,7 +113,7 @@ def test_rate_limit_while_resending_keeps_the_first_answer():
         t, calls = _echo_then_error(status)
         out = t.translate(_LONG_BATCH[:10])
         # 送り直しの 1 回目で止める。最初の応答（訳せた 1 件）は捨てず、バッチ全体を送り直さない
-        assert calls == [10, 2], (status, calls)
+        assert calls == [10, 5], (status, calls)
         assert out == ["訳文。"] + [None] * 9
 
 

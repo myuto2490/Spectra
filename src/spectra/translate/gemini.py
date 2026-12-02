@@ -340,7 +340,10 @@ class GeminiTranslator(Translator):
     def _resend(self, texts: list[str], result: list[str | None], bad: list[int], budget: list[int]) -> None:
         """崩れた・英語のまま・空で返った項目（bad）だけを送り直し、result を書き換える。
 
-        bad を、残りの回数（budget）以下の数の塊に均等に分けて 1 回ずつ送る（少なければ 1 件ずつ）。
+        bad を、残りの回数（budget）以下の数の塊に分けて 1 回ずつ送る（少なければ 1 件ずつ）。塊は半分ずつ小さくし
+        （26 件なら 13, 7, 3, 2, 1）、すべての項目を 1 回は送りつつ、必ず小さい塊を含める。ある件数を超えると
+        丸ごと原文のまま返すモデルでも、小さい塊は訳せるので、訳し直すたびに訳せた段落が増える（均等な塊では、
+        塊がその件数より大きいと毎回すべて英語のまま返り、何度訳し直しても進まない）。
         budget は、この送り直しの前に塊の数だけ減らすので、塊の中でまた英語のまま返った項目は、残りがあれば
         さらに送り直し、なければ訳せなかったもの（None）とする。空の項目は "" のまま残し、呼び出し側が決める。
         送り直しで回数の上限（429）・混雑・通信の失敗などが起きたら、そこで送り直しをやめる（最初の応答で
@@ -348,9 +351,7 @@ class GeminiTranslator(Translator):
         ここでの回数は 1 回の _translate_batch の中のもので、その外の再試行・モデルの切り替えで
         バッチ全体を送り直すときは、また MAX_EXTRA_REQUESTS 回から数える。
         """
-        n = min(budget[0], len(bad))
-        size = math.ceil(len(bad) / n) if n else 0
-        groups = [bad[k : k + size] for k in range(0, len(bad), size)] if n else []
+        groups = _shrinking_groups(bad, budget[0])
         budget[0] -= len(groups)
         sent: set[int] = set()
         for group in groups:
@@ -485,6 +486,24 @@ class GeminiTranslator(Translator):
         if r.status_code >= 500:
             raise ServiceError(f"HTTP {r.status_code}（Gemini が混み合っています）")
         raise TranslatorError(f"Gemini がリクエストを拒否しました（HTTP {r.status_code}）{': ' + message if message else ''}")
+
+
+def _shrinking_groups(items: list[int], count: int) -> list[list[int]]:
+    """items を、count 個以下の、半分ずつ小さくなる塊に分ける（26 件・5 個なら 13, 7, 3, 2, 1）。
+
+    残りの件数が残りの塊の数以下になったら、残りは 1 件ずつにする。count が 0 なら空。
+    """
+    groups: list[list[int]] = []
+    rest = list(items)
+    while rest and len(groups) < count:
+        left = count - len(groups)
+        if len(rest) <= left:
+            groups.extend([i] for i in rest)
+            break
+        size = len(rest) if left == 1 else math.ceil(len(rest) / 2)
+        groups.append(rest[:size])
+        rest = rest[size:]
+    return groups
 
 
 class _BlockedError(Exception):

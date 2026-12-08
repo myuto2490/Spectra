@@ -326,8 +326,8 @@ class GeminiTranslator(Translator):
                 log.warning("gemini: one item came back in English")
                 return [None]
             elif not placeholders_match(s, t):
-                log.warning("gemini: one item came back with missing or mixed-up placeholders")
-                return [None]
+                # 訳を優先する（parse が要素を直して描く。呼び出し側はキャッシュに入れず、次の翻訳で訳し直す）
+                log.warning("gemini: one item came back with missing or mixed-up placeholders; using it as it is")
             return result
         # 件数が合わない・ブロックされた場合は分割してやり直す（1 件でも訳せなければ None）
         if len(texts) == 1:
@@ -367,10 +367,12 @@ class GeminiTranslator(Translator):
                 log.warning("gemini: stopped resending items after %s", type(e).__name__)
                 break
             for i, t in zip(group, answers):
-                result[i] = t
+                # 送り直しで英語のまま・崩れて返っても、最初の、要素だけが合わない訳は捨てない
+                if _rank(texts[i], t) >= _rank(texts[i], result[i]):
+                    result[i] = t
             sent.update(group)
         for i in bad:
-            if i not in sent and result[i] is not None and result[i].strip():
+            if i not in sent and _rank(texts[i], result[i]) == 0 and result[i] is not None and result[i].strip():
                 result[i] = None  # 送り直せなかった、英語のまま返った項目
 
     def _log_bad(self, texts: list[str], result: list[str | None], bad: list[int]) -> None:
@@ -501,6 +503,13 @@ def _unusable(source: str, translated: str | None) -> bool:
     if translated is None or not translated.strip():
         return True
     return looks_untranslated(source, translated) or not placeholders_match(source, translated)
+
+
+def _rank(source: str, translated: str | None) -> int:
+    """訳の良さ。2: そのまま使える、1: 訳されているが数式などの要素が合わない（parse で直して使う）、0: 使えない。"""
+    if translated is None or not translated.strip() or looks_untranslated(source, translated):
+        return 0
+    return 2 if placeholders_match(source, translated) else 1
 
 
 def _shrinking_groups(items: list[int], count: int) -> list[list[int]]:

@@ -242,16 +242,20 @@ class SyncEngine:
                     report.disk_full += 1
             # 端末の情報（形式の版 format）は、書き出しより先に書く。形式を上げた版の最初の同期で、新しい形のファイルが
             # 端末の情報より先に届くと、その間に同期した古い端末が読み取り専用にならずに読んでしまう
+            # 書けなければ、その回は書き出さない（新しい形のファイルだけが届くのを避ける。次の回に書き直す）
             try:
                 self._write_device(names)
+                announced = True
             except LocalDiskFull:
                 report.disk_full += 1
+                announced = False
             self._check_cancel(cancel)
             self.backup_before_first_sync()
             self._first_join(remote)
             self._scan_local()
             self._check_cancel(cancel)
-            self._export(names, report)
+            if announced:
+                self._export(names, report)
             changes = self._merge(remote, report)
             self.state.set_meta("clock", str(self.clock.last))
             if report.exported:

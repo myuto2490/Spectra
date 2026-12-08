@@ -223,3 +223,20 @@ def test_device_info_with_a_newer_v_is_still_read_to_stop_sync(devices, pdf):
     body = {"kind": "device", "v": F.FILE_VERSION + 1, "device": "f" * 32, "format": 999}
     future.write_text(json.dumps(body), encoding="utf-8")
     assert b.sync().read_only is True  # 端末の情報に v が付いても、format を見て止める
+
+
+def test_nothing_is_exported_when_the_device_info_cannot_be_written(devices, pdf, monkeypatch):
+    from spectra.library.errors import LocalDiskFull
+
+    a, b = devices("A"), devices("B")
+    a.lib.add(pdf(seed=1))
+    a.storage.fail_next(f"devices/{a.info.id}.json", LocalDiskFull())
+    with monkeypatch.context() as m:
+        m.setattr(engine_module, "FORMAT", engine_module.FORMAT + 1)
+        report = a.sync()
+    assert report.disk_full == 1 and report.exported == 0
+    assert not any(p.startswith("papers/") for p in a.storage.writes)
+    b.sync()
+    assert b.lib.papers() == []
+    report = a.sync()  # 次の回には書き出す
+    assert report.exported > 0

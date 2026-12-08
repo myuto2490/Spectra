@@ -48,6 +48,7 @@ class _Piece:
     protected: bool
     baseline: float
     exact: bool = True  # span の bbox がこの text の範囲と一致するか（部分文字列なら False）
+    cite: bool = False  # 複数のスパンにまたがる引用番号（" [" "36" "]."）の一部。数式に取り込まない
 
 
 # ---- 書式の推定 ------------------------------------------------------------
@@ -170,12 +171,13 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         if pos < len(span.text):
             pieces.append(_Piece(span, span.text[pos:], False, baseline, exact=whole))
 
+    _mark_citations(pieces)
     # 数式に隣接する記号・数字だけのスパン（CMR10 の "= 6" など）を数式に取り込む
     changed = True
     while changed:
         changed = False
         for i, p in enumerate(pieces):
-            if p.protected or not _OPERATOR_ONLY.match(p.text) or not p.text.strip():
+            if p.protected or p.cite or not _OPERATOR_ONLY.match(p.text) or not p.text.strip():
                 continue
             # 数式の直後の句読点（". Black…" の "."）は文の区切りなので数式に含めない
             following = pieces[i + 1].text if i + 1 < len(pieces) else ""
@@ -247,7 +249,28 @@ def _joins(formula: _Piece, piece: _Piece, spaced: bool, side: str) -> bool:
 def _split_piece(p: _Piece, start: int, end: int) -> list[_Piece]:
     """p の text[start:end] を保護した要素にし、前後を通常の要素に分ける（どれも部分文字列なので exact=False）。"""
     parts = [(p.text[:start], False), (p.text[start:end], True), (p.text[end:], False)]
-    return [_Piece(p.span, t, prot, p.baseline, exact=False) for t, prot in parts if t]
+    return [_Piece(p.span, t, prot, p.baseline, exact=False, cite=p.cite) for t, prot in parts if t]
+
+
+def _mark_citations(pieces: list[_Piece]) -> None:
+    """行の中で、複数の要素にまたがる引用番号（" [" "36" "]." と分かれたスパン）に当たる通常の要素に印を付ける。
+
+    引用番号は数式の項ではない。数式に続く "[" や番号を数式に取り込むと、訳文で "]" だけが数式の外に残り、
+    括弧が崩れる（"α = 0.6 [38" と "]."）。
+    """
+    pos = 0
+    ranges = []
+    for p in pieces:
+        ranges.append((pos, pos + len(p.text)))
+        pos += len(p.text)
+    text = "".join(p.text for p in pieces)
+    for m in _CITATION.finditer(text):
+        inside = [p for p, (a, b) in zip(pieces, ranges) if a < m.end() and b > m.start()]
+        # 中に数式の要素がある "[0, 1]"（区間・ベクトル）は引用番号ではない
+        if any(p.protected for p in inside):
+            continue
+        for p in inside:
+            p.cite = True
 
 
 def _extend_formulas(pieces: list[_Piece]) -> list[_Piece]:
@@ -261,7 +284,7 @@ def _extend_formulas(pieces: list[_Piece]) -> list[_Piece]:
     while changed:
         changed = False
         for i, p in enumerate(pieces):
-            if p.protected or not p.text.strip():
+            if p.protected or p.cite or not p.text.strip():
                 continue
             left, left_spaced = _neighbor(pieces, i, -1)
             right, right_spaced = _neighbor(pieces, i, 1)

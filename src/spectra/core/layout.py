@@ -385,6 +385,9 @@ def break_lines(atoms: list[Atom], widths_em: list[float], fonts: FontBook, over
 # ---- 流し込みと縮小 ---------------------------------------------------------
 
 
+# 両端揃えで字の間に足す空きの上限（em）。次の行が分けられない長い数式で始まり、行が短く終わるときに
+# 字の間を大きく広げると読みにくいので、その行は左に寄せる
+_MAX_JUSTIFY_GAP = 0.15
 _OVERSHOOT = 0.25  # 最後の行の字が枠の下端からはみ出してよい量の上限（em）
 
 
@@ -577,7 +580,7 @@ def _place(
         extra = avail_pt - natural_pt
         align = fr.style.align
         gap_add = 0.0
-        if align == Align.JUSTIFY and not line.last and gaps > 0:
+        if align == Align.JUSTIFY and not line.last and gaps > 0 and extra / gaps <= size * _MAX_JUSTIFY_GAP:
             gap_add = extra / gaps
         elif extra < 0 and gaps > 0:
             gap_add = extra / gaps  # 追い込み分を字間で吸収

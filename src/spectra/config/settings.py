@@ -56,6 +56,9 @@ class Settings:
     update_check: str = "on"  # 起動時に新しいバージョンを GitHub に確認するか（on / off）
     update_last_checked: float = 0.0  # 最後に確認した時刻（秒）
     update_skipped_version: str = ""  # 「この版を通知しない」を選んだ版
+    # 最後の確認で見つけた新しい版（版・リリースのページ）。24 時間以内に起動し直しても、通信せずに帯を出すため
+    update_found_version: str = ""
+    update_found_url: str = ""
     side_panel_tab: str = "details"  # 右のパネルで選んでいたタブ（details / translation / note / annotations）
     # 論文ごとの読書の位置（sha256 → {"zoom": 倍率, "fit": none/width/page, "page": 0 始まり, "ratio": 0〜1}）。新しい順に 200 件まで
     reading_state: dict = field(default_factory=dict)
@@ -129,6 +132,10 @@ class Settings:
         if not math.isfinite(self.update_last_checked) or self.update_last_checked < 0:
             self.update_last_checked = 0.0
         self.update_skipped_version = self.update_skipped_version.strip()[:50]
+        from ..update import is_release_url, parse_version
+
+        if parse_version(self.update_found_version) is None or not is_release_url(self.update_found_url):
+            self.update_found_version = self.update_found_url = ""
         if self.side_panel_tab not in SIDE_PANEL_TABS:
             self.side_panel_tab = "details"
         self.reading_state = _clean_reading_state(self.reading_state)

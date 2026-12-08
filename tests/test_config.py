@@ -209,6 +209,20 @@ def test_update_check_is_on_by_default_and_keeps_an_explicit_off():
     assert Settings.from_dict({"schema": 1}).update_check == "on"
 
 
+def test_found_update_is_validated():
+    url = "https://github.com/myuto2490/Spectra/releases/tag/v99.0.0"
+    s = Settings.from_dict({"update_found_version": "99.0.0", "update_found_url": url})
+    assert (s.update_found_version, s.update_found_url) == ("99.0.0", url)
+    assert Settings().update_found_version == "" and Settings().update_found_url == ""
+    for bad in (
+        {"update_found_version": "99.0.0", "update_found_url": "https://evil.example/"},
+        {"update_found_version": "beta", "update_found_url": url},
+        {"update_found_version": "99.0.0"},
+    ):
+        s = Settings.from_dict(bad)
+        assert s.update_found_version == "" and s.update_found_url == ""
+
+
 def test_reading_state_is_validated_and_bounded():
     sha = "f" * 64
     s = Settings.from_dict({"reading_state": {

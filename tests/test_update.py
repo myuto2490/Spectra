@@ -218,6 +218,18 @@ def test_open_release_page_refuses_foreign_urls(app, monkeypatch):
     assert open_release_page(URL) and opened == [URL]
 
 
+def test_remembered_update():
+    url = "https://github.com/myuto2490/Spectra/releases/tag/v99.0.0"
+    assert update.remembered_update("99.0.0", url, current="0.5.2") == update.UpdateInfo("99.0.0", url)
+    assert update.remembered_update("v99.0.0", url, current="0.5.2") == update.UpdateInfo("99.0.0", url)
+    assert update.remembered_update("99.0.0", url, current="99.0.0") is None  # アップデートした後
+    assert update.remembered_update("99.0.0", url, current="99.1") is None
+    assert update.remembered_update("99.0.0", url, skipped="99.0.0", current="0.5.2") is None  # この版を通知しない
+    assert update.remembered_update("99.0.0", url, skipped="98.0.0", current="0.5.2") is not None
+    assert update.remembered_update("99.0.0", "https://evil.example/", current="0.5.2") is None
+    assert update.remembered_update("", url, current="0.5.2") is None
+
+
 def test_start_check_runs_in_background(app):
     from spectra.ui import update_prompt
 

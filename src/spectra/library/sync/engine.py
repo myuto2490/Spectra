@@ -225,6 +225,12 @@ class SyncEngine:
                     self.storage.write_atomic("format.json", F.encode({"format": FORMAT}))
                 except LocalDiskFull:
                     report.disk_full += 1
+            # 端末の情報（形式の版 format）は、書き出しより先に書く。形式を上げた版の最初の同期で、新しい形のファイルが
+            # 端末の情報より先に届くと、その間に同期した古い端末が読み取り専用にならずに読んでしまう
+            try:
+                self._write_device(names)
+            except LocalDiskFull:
+                report.disk_full += 1
             self._check_cancel(cancel)
             self.backup_before_first_sync()
             self._first_join(remote)
@@ -232,10 +238,6 @@ class SyncEngine:
             self._check_cancel(cancel)
             self._export(names, report)
             changes = self._merge(remote, report)
-            try:
-                self._write_device(names)
-            except LocalDiskFull:
-                report.disk_full += 1
             self.state.set_meta("clock", str(self.clock.last))
             if report.exported:
                 self.state.set_meta("last_write", str(time.time()))
@@ -266,6 +268,12 @@ class SyncEngine:
                 continue
             try:
                 obj = F.decode(self.storage.read_bytes(e.path, limit=F.MAX_JSON_BYTES))
+                if obj is not None and F.newer_file(obj):
+                    # この版より新しい形のファイル（v > FILE_VERSION）は、意味を取り違えるおそれがあるので読まない。
+                    # 記録も残さない（アプリを更新したら、大きさ・時刻が同じでも読み直す）
+                    with self.state.tx() as db:
+                        db.execute("DELETE FROM remote_files WHERE path = ?", (e.path,))
+                    continue
                 data = self._parse(key, obj) if obj is not None else None
             except (RemoteMissing, ValueError):
                 data = None

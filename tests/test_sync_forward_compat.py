@@ -1,0 +1,116 @@
+"""同期の前方互換（docs/COMPATIBILITY.md の R2・R3・R4）。古い端末が、新しい版の端末のデータを壊さない・取り違えない。
+
+新しい版の端末は、モジュールの版（FORMAT・FILE_VERSION）を一時的に上げて再現する。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from pdf_factory import make_library_paper
+
+from spectra.library import Library, Metadata
+from spectra.library.sync import DeviceInfo, HybridClock, SyncEngine
+from spectra.library.sync import engine as engine_module
+from spectra.library.sync import files as F
+from spectra.library.sync.testing import FakeFolderStorage
+
+
+class _Device:
+    def __init__(self, root: Path, home: Path, name: str, number: int):
+        self.lib = Library(home / name / "library")
+        self.storage = FakeFolderStorage(root)
+        self.info = DeviceInfo(f"{number:032x}", name)
+        self.engine = SyncEngine(self.lib, self.storage, self.info, clock=HybridClock(self.info.id))
+
+    def sync(self):
+        return self.engine.sync_now()
+
+
+@pytest.fixture()
+def devices(tmp_path):
+    made: list[_Device] = []
+    root = tmp_path / "cloud" / "Spectra Sync"
+
+    def make(name: str) -> _Device:
+        d = _Device(root, tmp_path, name, len(made) + 1)
+        made.append(d)
+        return d
+
+    yield make
+    for d in made:
+        d.engine.close()
+        d.lib.close()
+
+
+@pytest.fixture()
+def pdf(tmp_path):
+    def make(name: str = "paper.pdf", seed: int = 0) -> Path:
+        path = tmp_path / "src" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        make_library_paper(str(path), seed=seed)
+        return path
+
+    return make
+
+
+def _state_file(d: _Device, sha: str) -> Path:
+    return d.storage.root / F.state_path(sha, d.info.id)
+
+
+# -- R3: v（FILE_VERSION）が新しいファイルは読まない ------------------------------------------
+
+
+def test_file_with_newer_v_is_not_applied_and_is_read_again_after_update(devices, pdf, monkeypatch):
+    a, b = devices("A"), devices("B")
+    paper = a.lib.add(pdf(seed=1))[0]
+    a.lib.update_metadata(paper.id, Metadata(title="Old Title"), manual_fields={"title"})
+    a.sync()
+    b.sync()
+    assert b.lib.find_by_sha(paper.sha256).metadata.title == "Old Title"
+
+    # 新しい版の端末が、同じ場所に意味の変わった（v=2 の）ファイルを書いた
+    a.lib.update_metadata(paper.id, Metadata(title="New Title"), manual_fields={"title"})
+    a.sync()
+    path = _state_file(a, paper.sha256)
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    obj["v"] = F.FILE_VERSION + 1
+    path.write_text(json.dumps(obj), encoding="utf-8")
+
+    b.sync()
+    assert b.lib.find_by_sha(paper.sha256).metadata.title == "Old Title"  # 取り違えて反映しない
+
+    # この端末を更新すると（大きさ・時刻が同じでも）読み直して反映する
+    monkeypatch.setattr(F, "FILE_VERSION", F.FILE_VERSION + 1)
+    b.sync()
+    assert b.lib.find_by_sha(paper.sha256).metadata.title == "New Title"
+
+
+# -- R2: 形式を上げた端末は、書き出しより先に端末の情報を書く ------------------------------------
+
+
+def test_device_with_newer_format_announces_it_before_exporting(devices, pdf, monkeypatch):
+    a, b = devices("A"), devices("B")
+    a.lib.add(pdf(seed=1))
+    a.sync()
+    b.sync()
+
+    # A を新しい形式の版に更新した最初の同期が、書き出しの後で止まった（その間に B が同期する）
+    a.lib.add(pdf(name="second.pdf", seed=2))
+
+    def stop(*_args, **_kw):
+        raise RuntimeError("stopped after export")
+
+    with monkeypatch.context() as m:
+        m.setattr(engine_module, "FORMAT", engine_module.FORMAT + 1)
+        m.setattr(a.engine, "_merge", stop)
+        with pytest.raises(RuntimeError):
+            a.sync()
+
+    writes = len(b.storage.writes)
+    report = b.sync()
+    assert report.read_only is True
+    assert len(b.storage.writes) == writes
+    assert len(b.lib.papers()) == 1  # 新しい形式のファイルを読んでいない

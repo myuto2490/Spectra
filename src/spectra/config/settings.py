@@ -111,7 +111,7 @@ class Settings:
         s._kept = {}
         if s.schema > SCHEMA_VERSION:
             current = asdict(s)
-            s._kept = {k: (raw[k], current[k]) for k in names if k in raw and raw[k] != current[k]}
+            s._kept = {k: (raw[k], current[k]) for k in names if k in raw and not _same(raw[k], current[k])}
         return s
 
     def _sanitize(self) -> None:
@@ -176,7 +176,7 @@ class Settings:
         """保存する中身。新しい版のアプリが書いた、知らないキーと、この版で直した値を書き戻す（from_dict を参照）。"""
         data = asdict(self)
         for name, (raw, loaded) in getattr(self, "_kept", {}).items():
-            if data[name] == loaded:  # 利用者が変えていない
+            if _same(data[name], loaded):  # 利用者が変えていない
                 data[name] = raw
         return {**getattr(self, "_unknown", {}), **data}
 
@@ -204,6 +204,11 @@ class Settings:
             font_is_serif=font.serif,
             output_mode=OutputMode(self.output_mode),
         )
+
+
+def _same(a, b) -> bool:
+    """JSON として同じ値か。Python の == と違い、1 と True、1 と 1.0 を区別する（型の変わった値を見落とさない）。"""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def _clean_keys(raw) -> list[dict]:

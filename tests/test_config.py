@@ -284,3 +284,19 @@ def test_unknown_keys_are_kept_but_invalid_values_of_this_version_are_still_fixe
     assert saved["font"] == "builtin"  # 同じ版の不正な値は、これまでどおり直す
     assert saved["extra"] == 1
     assert saved["schema"] == SCHEMA_VERSION
+
+
+def test_values_of_a_newer_type_that_compare_equal_in_python_are_kept(tmp_path):
+    import json
+
+    from spectra.config.settings import SCHEMA_VERSION, Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema": SCHEMA_VERSION + 1, "metadata_lookup": 1, "verify_layout": 0}), encoding="utf-8")
+    s = Settings.load(path)
+    assert s.metadata_lookup is True  # この版では既定値として扱う
+    s.appearance = "dark"
+    s.save(path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert type(saved["metadata_lookup"]) is int and saved["metadata_lookup"] == 1  # 1 == True でも、型の変わった値を残す
+    assert type(saved["verify_layout"]) is int and saved["verify_layout"] == 0

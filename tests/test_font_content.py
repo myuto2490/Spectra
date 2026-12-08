@@ -116,6 +116,9 @@ def test_body_font_is_never_math_by_content():
         pytest.param(["=", "+", "α", "≤"], id="too-few-spans"),
         pytest.param(["=", "+", "α", "≤", "−", "word"], id="sets-a-word"),
         pytest.param(["CO", "=", "+", "α", "≤", "−"], id="two-letter-run"),
+        pytest.param(["λογος", "=", "+", "=", "≤", "−"], id="greek-word"),
+        pytest.param(["été", "=", "+", "=", "≤", "−"], id="accented-word"),
+        pytest.param(["ça", "=", "+", "=", "≤", "−"], id="two-letter-accented-word"),
         pytest.param(["= x + y", "≤ z w", "α β", "+ − ×", "= a", "≤ b"], id="few-single-spans"),
     ],
 )
@@ -123,6 +126,19 @@ def test_fonts_that_are_not_math_by_content(texts):
     """語の一部・句読点・飾り文字・数字・印だけのフォントや、根拠が弱いフォントは、名前の判定のまま。"""
     profile = _profile(_prose() + [("Qzqaux", t) for t in texts])
     assert not profile.math
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param("αβ", id="greek-product"),
+        pytest.param("𝑥𝑦", id="math-italic-product"),
+    ],
+)
+def test_math_letter_pairs_do_not_count_as_words(extra):
+    """数式の積（"αβ" "𝑥𝑦"）は語としない。演算子だけのフォントは、これがあっても数式のまま。"""
+    profile = _profile(_prose() + [("Qzqaux", t) for t in [*_OPS, extra]])
+    assert "Qzqaux" in profile.math
 
 
 def test_named_math_fonts_are_unchanged_by_content():

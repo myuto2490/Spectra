@@ -275,8 +275,21 @@ def font_profile(profile: FontProfile | None) -> Iterator[None]:
         _PROFILE.reset(token)
 
 
-# 英字が 2 つ続くスパン（英単語、合字の "ff" "fi"、下付きの "tr"）を組むフォントは、語の一部を組むので数式としない
-_LETTER_RUN = re.compile(r"[A-Za-z]{2}")
+# 文字が 2 つ続くスパン（英単語、合字の "ff" "fi"、下付きの "tr"、アクセント字の "été" "ça"、ギリシャ語の "λογος"）を
+# 組むフォントは、語（の一部）を組むので数式としない。英字に限らず、どの文字の続きも数える。ただし数式用英数字
+# （"𝑥𝑦"）は続きに数えず、基本のギリシャ文字だけの 2 字（"αβ" は数式の積のことがある）は語としない
+_LETTER_RUN = re.compile(r"[^\W\d_\U0001D400-\U0001D7FF]{2,}")
+
+
+def _is_greek(c: str) -> bool:
+    return 0x370 <= ord(c) <= 0x3FF
+
+
+def _sets_word(t: str) -> bool:
+    """t が語（の一部）を含むか。英字・アクセント字を含む 2 字以上の続きか、ギリシャ文字だけなら 3 字以上の続き。"""
+    return any(
+        len(run) >= 3 or not all(_is_greek(c) for c in run) for run in _LETTER_RUN.findall(t)
+    )
 # 中身から数式とする条件（文書全体の、そのフォントのスパンについて）
 _MIN_SPANS = 5  # これより少ないフォントは、根拠が弱いので名前の判定のまま
 _MIN_SINGLE = 0.6  # 1 文字のスパンの割合
@@ -401,7 +414,7 @@ def build_font_profile(
             u = usage[name]
             u.spans += 1
             u.single += len(t) == 1
-            if not u.has_word and _LETTER_RUN.search(t):
+            if not u.has_word and _sets_word(t):
                 u.has_word = True
             if u.words < _MIN_MONO_WORDS:
                 u.words += len(_WORD3.findall(t))

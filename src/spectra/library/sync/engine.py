@@ -157,6 +157,20 @@ class SyncEngine:
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._devices: list[DeviceSummary] = []
+        self._forget_parsed_by_other_version()
+
+    def _forget_parsed_by_other_version(self) -> None:
+        """ほかの版のアプリが解析した、同期フォルダのファイルの中身を捨てる（アップデートの後に 1 回だけ全部読み直す）。
+
+        解析は知らない項目を捨てるので、古い版の解析結果を使い続けると、新しい版で足した項目を、ほかの端末が
+        ファイルを書き直すまで読まない（大きさ・時刻が同じなら読み直さないため）。版を下げたときも読み直す。
+        """
+        parser = f"{__version__}/{FORMAT}/{F.FILE_VERSION}"
+        if self.state.get_meta("parsed_by") == parser:
+            return
+        with self.state.tx() as db:
+            db.execute("DELETE FROM remote_files")
+            db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('parsed_by', ?)", (parser,))
 
     # -- 通知 ------------------------------------------------------------------
 
@@ -216,26 +230,33 @@ class SyncEngine:
             self._recover_pending()
             listing = self.storage.list()
             names = {e.path for e in listing}
-            remote = self._refresh_remote(listing, report)
-            if self._newer_format(remote):
+            # 端末の情報だけを先に読み、形式が新しければ、ほかのファイルは読まずに止める（解析結果も記録しない）
+            if self._newer_format(self._refresh_remote(listing, report, devices=True)):
                 report.read_only = True
                 return report
+            remote = self._refresh_remote(listing, report)
             if "format.json" not in names:
                 try:
                     self.storage.write_atomic("format.json", F.encode({"format": FORMAT}))
                 except LocalDiskFull:
                     report.disk_full += 1
+            # 端末の情報（形式の版 format）は、書き出しより先に書く。形式を上げた版の最初の同期で、新しい形のファイルが
+            # 端末の情報より先に届くと、その間に同期した古い端末が読み取り専用にならずに読んでしまう
+            # 書けなければ、その回は書き出さない（新しい形のファイルだけが届くのを避ける。次の回に書き直す）
+            try:
+                self._write_device(names)
+                announced = True
+            except LocalDiskFull:
+                report.disk_full += 1
+                announced = False
             self._check_cancel(cancel)
             self.backup_before_first_sync()
             self._first_join(remote)
             self._scan_local()
             self._check_cancel(cancel)
-            self._export(names, report)
+            if announced:
+                self._export(names, report)
             changes = self._merge(remote, report)
-            try:
-                self._write_device(names)
-            except LocalDiskFull:
-                report.disk_full += 1
             self.state.set_meta("clock", str(self.clock.last))
             if report.exported:
                 self.state.set_meta("last_write", str(time.time()))
@@ -251,14 +272,25 @@ class SyncEngine:
 
     # -- 他の端末のファイル ------------------------------------------------------
 
-    def _refresh_remote(self, listing, report: SyncReport) -> dict:
-        """変わった JSON だけを読み直し、解析済みの中身（他の端末の分）を返す。"""
-        known = {r["path"]: r for r in self.state.query("SELECT path, size, mtime FROM remote_files")}
+    def _refresh_remote(self, listing, report: SyncReport, *, devices: bool = False) -> dict:
+        """変わった JSON だけを読み直し、解析済みの中身（他の端末の分）を返す。
+
+        devices なら端末の情報（devices/）だけを、そうでなければそれ以外を読み直す（返す中身は、記録のすべて）。
+        """
+
+        def mine(key: tuple[str, str] | None) -> bool:
+            return key is not None and (key[0] == "devices") == devices
+
+        known = {
+            r["path"]: r
+            for r in self.state.query("SELECT path, size, mtime FROM remote_files")
+            if mine(self._classify(r["path"]))
+        }
         now = time.time()
         seen = set()
         for e in listing:
             key = self._classify(e.path)
-            if key is None:
+            if not mine(key):
                 continue
             seen.add(e.path)
             row = known.get(e.path)
@@ -266,6 +298,13 @@ class SyncEngine:
                 continue
             try:
                 obj = F.decode(self.storage.read_bytes(e.path, limit=F.MAX_JSON_BYTES))
+                if obj is not None and key[0] != "devices" and F.newer_file(obj):
+                    # この版より新しい形のファイル（v > FILE_VERSION）は、意味を取り違えるおそれがあるので読まない。
+                    # 記録も残さない（アプリを更新したら、大きさ・時刻が同じでも読み直す）。端末の情報は対象にしない
+                    # （形式の版 format を見て同期を止めるために、v があっても必ず読む）
+                    with self.state.tx() as db:
+                        db.execute("DELETE FROM remote_files WHERE path = ?", (e.path,))
+                    continue
                 data = self._parse(key, obj) if obj is not None else None
             except (RemoteMissing, ValueError):
                 data = None
@@ -293,6 +332,10 @@ class SyncEngine:
             if data.get("_kind") == "device":
                 remote["devices"].append(data)
                 continue
+            if devices:
+                continue  # 端末の情報だけを返す（形式の版を確かめる前に、ほかの記録を使わない）
+            if F.newer_file({"v": data.get("_v")}):
+                continue  # 新しい版が解析して記録した、この版より新しい形のファイル（版を下げても使わない）
             if data.get("device") == self.device.id:
                 continue  # 自分のファイル（とその競合コピー）は sync.sqlite3 の記録が正しい
             self._observe(data)
@@ -341,7 +384,7 @@ class SyncEngine:
             }
         if data is None:
             return None
-        return {**data, "_kind": kind, "_key": k}
+        return {**data, "_kind": kind, "_key": k, "_v": obj.get("v")}
 
     def _observe(self, data: dict) -> None:
         stamps = [e[1] for e in data.get("fields", {}).values()]
@@ -568,12 +611,14 @@ class SyncEngine:
         own = loads(row["own"], {}) if row else {}
         applied = loads(row["applied"], {}) if row else {}
         exported = 0
+        # 知らない項目（新しい版が足したもの）は、訳文を作り直しても・消しても残す
+        unknown = {k: v for k, v in own.items() if k not in ("hlc", "alive", "pdf_sha", "info")}
         if info is not None and p.has_translation_file:
             pdf_sha = _sha_file(p.translated_path)
-            own = {"hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
+            own = {**unknown, "hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
             applied = {"device": self.device.id, "pdf_sha": pdf_sha}
         elif info is None and base is not None:
-            own = {"hlc": str(self.clock.tick()), "alive": False, "pdf_sha": "", "info": None}
+            own = {**unknown, "hlc": str(self.clock.tick()), "alive": False, "pdf_sha": "", "info": None}
             applied = {}
         elif info is None:
             return
@@ -652,7 +697,9 @@ class SyncEngine:
         for r in self.state.query("SELECT sha, own FROM papers WHERE exported = 0"):
             sha, own = r["sha"], loads(r["own"], {})
             paper = self.library.find_by_sha(sha)
+            # own にある知らない項目（新しい版が足したもの）は、そのまま書き戻す（版を下げても同期フォルダから消さない）
             body = {
+                **own,
                 "kind": "paper", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha,
                 "fields": own.get("fields", {}), "life": own.get("life"), "file": own.get("file", {}),
                 "opened": own.get("opened"), "collections": members.get(sha, {}), "note": own.get("note"),
@@ -680,7 +727,7 @@ class SyncEngine:
                         self.storage.put_file(pdf, paper.translated_path)
                     elif pdf in names:
                         self.storage.delete(pdf)
-                    body = {"kind": "translation", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha, **own}
+                    body = {**own, "kind": "translation", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha}
                     self.storage.write_atomic(F.translation_json_path(sha, self.device.id), F.encode(body))
                 except LocalDiskFull:
                     report.disk_full += 1
@@ -692,6 +739,7 @@ class SyncEngine:
             own = loads(r["own"], {})
             if own.get("name") or own.get("life"):
                 body = {
+                    **own,  # 知らない項目も書き戻す（論文と同じ）
                     "kind": "collection", "v": F.FILE_VERSION, "device": self.device.id, "uid": r["uid"],
                     "name": own.get("name"), "life": own.get("life"),
                 }

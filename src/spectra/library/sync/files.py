@@ -81,6 +81,12 @@ def _reject_constant(name: str):
     raise ValueError(f"{name} is not allowed")  # NaN・Infinity は JSON の規格外なので受け付けない
 
 
+def newer_file(obj: dict) -> bool:
+    """この版より新しい形のファイルか。v は「このファイルを読める最小の版」で、FILE_VERSION より大きければ読まない。"""
+    v = obj.get("v")
+    return isinstance(v, int) and not isinstance(v, bool) and v > FILE_VERSION
+
+
 def clean_text(value: str, *, strict: bool = False) -> str:
     """ほかの端末から来た文字列から、見えない文字を除く（見た目が同じで中身の違う文字列によるなりすましを防ぐ）。
 

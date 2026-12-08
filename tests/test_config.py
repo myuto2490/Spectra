@@ -220,3 +220,83 @@ def test_reading_state_is_validated_and_bounded():
 
 def test_annotations_tab_is_remembered():
     assert Settings.from_dict({"side_panel_tab": "annotations"}).side_panel_tab == "annotations"
+
+
+# -- 前方互換（docs/COMPATIBILITY.md の R1）: 新しい版の設定を、この版で開いて保存しても壊さない --------------
+
+
+def _future_settings() -> dict:
+    from spectra.config.settings import SCHEMA_VERSION
+
+    return {
+        "schema": SCHEMA_VERSION + 1,
+        "font": "future-font",  # 新しい版で足した選択肢
+        "update_check": "weekly",
+        "use_cache": "smart",  # 新しい版で型が変わった値
+        "appearance": "dark",
+        "future_option": {"level": 3},  # 新しい版で足したキー
+    }
+
+
+def test_settings_from_a_newer_version_survive_a_save_unchanged(tmp_path):
+    import json
+
+    from spectra.config.settings import Settings
+
+    path = tmp_path / "settings.json"
+    raw = _future_settings()
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    s = Settings.load(path)
+    assert s.font == "builtin" and s.update_check == "ask" and s.use_cache is True  # この版では既定値として扱う
+    s.save(path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in raw.items():
+        assert saved[key] == value, key  # schema・知らないキー・知らない値・型の変わった値が、そのまま残る
+
+
+def test_changed_settings_are_saved_and_the_rest_of_a_newer_file_is_kept(tmp_path):
+    import json
+
+    from spectra.config.settings import Settings
+
+    path = tmp_path / "settings.json"
+    raw = _future_settings()
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    s = Settings.load(path)
+    s.font = "noto-serif"  # 利用者が変えた項目だけ変わる
+    s.appearance = "light"
+    s.save(path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["font"] == "noto-serif" and saved["appearance"] == "light"
+    assert saved["update_check"] == "weekly" and saved["use_cache"] == "smart"
+    assert saved["future_option"] == {"level": 3} and saved["schema"] == raw["schema"]
+
+
+def test_unknown_keys_are_kept_but_invalid_values_of_this_version_are_still_fixed(tmp_path):
+    import json
+
+    from spectra.config.settings import SCHEMA_VERSION, Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema": SCHEMA_VERSION, "font": "bogus", "extra": 1}), encoding="utf-8")
+    Settings.load(path).save(path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["font"] == "builtin"  # 同じ版の不正な値は、これまでどおり直す
+    assert saved["extra"] == 1
+    assert saved["schema"] == SCHEMA_VERSION
+
+
+def test_values_of_a_newer_type_that_compare_equal_in_python_are_kept(tmp_path):
+    import json
+
+    from spectra.config.settings import SCHEMA_VERSION, Settings
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"schema": SCHEMA_VERSION + 1, "metadata_lookup": 1, "verify_layout": 0}), encoding="utf-8")
+    s = Settings.load(path)
+    assert s.metadata_lookup is True  # この版では既定値として扱う
+    s.appearance = "dark"
+    s.save(path)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert type(saved["metadata_lookup"]) is int and saved["metadata_lookup"] == 1  # 1 == True でも、型の変わった値を残す
+    assert type(saved["verify_layout"]) is int and saved["verify_layout"] == 0

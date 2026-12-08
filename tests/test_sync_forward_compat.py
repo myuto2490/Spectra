@@ -114,3 +114,42 @@ def test_device_with_newer_format_announces_it_before_exporting(devices, pdf, mo
     assert report.read_only is True
     assert len(b.storage.writes) == writes
     assert len(b.lib.papers()) == 1  # 新しい形式のファイルを読んでいない
+
+
+# -- R4: own の知らない項目を、書き出しで落とさない ----------------------------------------------
+
+
+def test_unknown_keys_in_own_paper_record_are_written_back(devices, pdf):
+    a = devices("A")
+    paper = a.lib.add(pdf(seed=1))[0]
+    a.sync()
+    # 新しい版のアプリが、この端末の記録に項目を足していた（その後、版を下げた）
+    with a.engine.state.tx() as db:
+        row = db.execute("SELECT own FROM papers WHERE sha = ?", (paper.sha256,)).fetchone()
+        own = json.loads(row["own"])
+        own["future"] = {"x": [1, "hlc"]}
+        db.execute("UPDATE papers SET own = ? WHERE sha = ?", (json.dumps(own), paper.sha256))
+
+    a.lib.update_metadata(paper.id, Metadata(title="Edited"), manual_fields={"title"})
+    a.sync()
+    obj = json.loads(_state_file(a, paper.sha256).read_text(encoding="utf-8"))
+    assert obj["future"] == {"x": [1, "hlc"]}
+    assert obj["kind"] == "paper" and obj["v"] == F.FILE_VERSION  # 決まった項目は own で上書きされない
+    assert obj["fields"]["title"][0] == "Edited"
+
+
+def test_unknown_keys_in_own_collection_record_are_written_back(devices):
+    a = devices("A")
+    cid = a.lib.create_collection("Reading").id
+    a.sync()
+    with a.engine.state.tx() as db:
+        row = db.execute("SELECT uid, own FROM collections WHERE local_id = ?", (cid,)).fetchone()
+        uid, own = row["uid"], json.loads(row["own"])
+        own["future"] = "kept"
+        db.execute("UPDATE collections SET own = ? WHERE uid = ?", (json.dumps(own), uid))
+
+    a.lib.rename_collection(cid, "Reading list")
+    a.sync()
+    obj = json.loads((a.storage.root / F.collection_path(uid, a.info.id)).read_text(encoding="utf-8"))
+    assert obj["future"] == "kept"
+    assert obj["name"][0] == "Reading list"

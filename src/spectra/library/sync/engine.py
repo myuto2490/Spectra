@@ -660,7 +660,9 @@ class SyncEngine:
         for r in self.state.query("SELECT sha, own FROM papers WHERE exported = 0"):
             sha, own = r["sha"], loads(r["own"], {})
             paper = self.library.find_by_sha(sha)
+            # own にある知らない項目（新しい版が足したもの）は、そのまま書き戻す（版を下げても同期フォルダから消さない）
             body = {
+                **own,
                 "kind": "paper", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha,
                 "fields": own.get("fields", {}), "life": own.get("life"), "file": own.get("file", {}),
                 "opened": own.get("opened"), "collections": members.get(sha, {}), "note": own.get("note"),
@@ -688,7 +690,7 @@ class SyncEngine:
                         self.storage.put_file(pdf, paper.translated_path)
                     elif pdf in names:
                         self.storage.delete(pdf)
-                    body = {"kind": "translation", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha, **own}
+                    body = {**own, "kind": "translation", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha}
                     self.storage.write_atomic(F.translation_json_path(sha, self.device.id), F.encode(body))
                 except LocalDiskFull:
                     report.disk_full += 1
@@ -700,6 +702,7 @@ class SyncEngine:
             own = loads(r["own"], {})
             if own.get("name") or own.get("life"):
                 body = {
+                    **own,  # 知らない項目も書き戻す（論文と同じ）
                     "kind": "collection", "v": F.FILE_VERSION, "device": self.device.id, "uid": r["uid"],
                     "name": own.get("name"), "life": own.get("life"),
                 }

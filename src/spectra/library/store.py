@@ -163,9 +163,9 @@ class Library:
             self._db.execute("ATTACH DATABASE ? AS state", (str(self.root / STATE_DB_NAME),))
             self._check_version("state", len(STATE_MIGRATIONS))
             backup = self._backup_before_migration()
-            try:
-                self._db.execute("PRAGMA journal_mode=WAL")
-                self._db.execute("PRAGMA state.journal_mode=WAL")
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA state.journal_mode=WAL")
+            try:  # 移行の失敗だけを「更新できませんでした」にする（WAL の設定の失敗は、そのままの例外で出す）
                 self._migrate()
                 self._migrate_state()
             except sqlite3.Error as e:

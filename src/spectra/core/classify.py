@@ -190,8 +190,7 @@ class BlockStats:
         self.letters = self.digits = self.cjk = 0
         size_weight: dict[float, int] = defaultdict(int)
         plain_parts: list[str] = []
-        mono_parts: list[str] = []
-        prose_parts: list[str] = []  # 等幅でない文字
+        ordered: list[tuple[str, bool]] = []  # 数式でないスパンの (文字列, 等幅か)。元の順に
         bold_chars = 0
         has_math = self.has_math = any(is_named_math_font(s.font) for s in block.spans)
         upright = 0  # 立体（斜体でない）の英字の数
@@ -208,11 +207,10 @@ class BlockStats:
             ):
                 self.math_chars += n
                 continue
-            if is_mono_font(span.font):
+            mono = is_mono_font(span.font)
+            if mono:
                 self.mono_chars += n
-                mono_parts.append(span.text)
-            else:
-                prose_parts.append(span.text)
+            ordered.append((span.text, mono))
             if span.is_bold:
                 bold_chars += n
             if not span.is_italic:
@@ -227,17 +225,36 @@ class BlockStats:
         self.letters = sum(c.isascii() and c.isalpha() for c in no_links)
         self.digits = sum(c.isdigit() for c in no_links)
         self.cjk = len(_CJK.findall(plain))
-        # 等幅で組んだメールアドレス・URL（"Corresponding author: name@example.org"）は、横に文章があればコードではない。
-        # URL だけの脚注（"8 http://…"）は、これまでどおりコードとして残す。URL は複数のスパンに分かれることがあるので、つないで探す
-        self.code_chars = self.mono_chars
-        if self.mono_chars and len(_WORD.findall(_URL_OR_MAIL.sub(" ", " ".join(prose_parts)))) >= 2:
-            links = sum(len(m.group().replace(" ", "")) for m in _URL_OR_MAIL.finditer("".join(mono_parts)))
-            self.code_chars = max(0, self.mono_chars - links)
+        self.code_chars = _code_chars(ordered, self.mono_chars)
         self.size = max(size_weight, key=size_weight.get) if size_weight else block.spans[0].size
         non_math = self.chars - self.math_chars
         self.all_bold = non_math > 0 and bold_chars >= non_math * 0.9
         self.rotated = any(abs(ln.direction[1]) > 1e-3 or ln.direction[0] < 0 for ln in block.lines)
         self.italic_only = self.letters > 0 and upright == 0
+
+
+def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:
+    """コードとして数える等幅の文字数。
+
+    等幅で組んだメールアドレス・URL（"Corresponding author: name@example.org"）は、等幅でない文章（英単語 2 つ以上）が
+    横にあればコードではない。URL だけの脚注（"8 http://…"）は、これまでどおりコードとして残す。
+    URL は複数のスパンに分かれることがあるので、スパンを元の順に区切らずにつないで探し、見つかったリンクの範囲にある
+    等幅の文字だけを引く（等幅でない文言の空白で URL は切れるので、その先のコードまでは引かない）
+    """
+    if not mono_chars:
+        return 0
+    prose = " ".join(t for t, mono in ordered if not mono)
+    if len(_WORD.findall(_URL_OR_MAIL.sub(" ", prose))) < 2:
+        return mono_chars
+    text = "".join(t for t, _ in ordered)
+    is_mono = [mono for t, mono in ordered for _ in t]
+    links = sum(
+        1
+        for m in _URL_OR_MAIL.finditer(text)
+        for i in range(m.start(), m.end())
+        if is_mono[i] and not text[i].isspace()
+    )
+    return max(0, mono_chars - links)
 
 
 def _main_size(block: TextBlock) -> float:

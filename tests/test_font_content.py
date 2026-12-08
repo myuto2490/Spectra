@@ -36,13 +36,28 @@ def test_mail_addresses_in_typewriter_do_not_make_a_footnote_code():
 
 
 def test_url_only_footnote_in_typewriter_stays_code():
-    """URL だけの脚注は（URL が 2 つのスパンに分かれていても）これまでどおり訳さない。"""
+    """URL だけの脚注は（URL が 2 つのスパンに分かれていても）これまでどおりコードとして訳さない。"""
+    from spectra.core.models import SkipReason
+
     doc = pymupdf.open()
     page = _body_page(doc)
-    x = write_runs(page, 56.0, 800.0, [("8 ", BODY, 6.0), ("http://example.org/data/flux_index.", "cour", 8.0)])
-    write_runs(page, x, 800.0, [("htm", "cobo", 8.0)])
+    x = write_runs(page, 56.0, 420.0, [("8 ", BODY, 6.0), ("http://example.org/data/flux_index.", "cour", 8.0)])
+    write_runs(page, x, 420.0, [("htm", "cobo", 8.0)])
     d = _find(analyze_document(doc), "example.org")
-    assert not d.translate
+    assert d.skip == SkipReason.CODE
+
+
+def test_prose_between_a_url_and_code_does_not_extend_the_url():
+    """URL と等幅のコードの間に文言があっても、URL の範囲をコードまで広げない（コードのブロックは訳さない）。"""
+    from spectra.core.models import SkipReason
+
+    doc = pymupdf.open()
+    page = _body_page(doc)
+    x = write_runs(page, 56.0, 420.0, [("https://example.org/run", "cour", 8.0)])
+    x = write_runs(page, x, 420.0, [(" then call ", BODY, 8.0)])
+    write_runs(page, x, 420.0, [("flux=compute_flux(alpha,beta,gamma)+offset*scale-bias/norm**2", "cour", 8.0)])
+    d = _find(analyze_document(doc), "then call")
+    assert d.skip == SkipReason.CODE
 
 
 # ---- 文書の中での使われ方による数式の判定（FontProfile） -----------------------------------

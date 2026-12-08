@@ -611,10 +611,13 @@ class SyncEngine:
         own = loads(row["own"], {}) if row else {}
         applied = loads(row["applied"], {}) if row else {}
         exported = 0
-        # 知らない項目（新しい版が足したもの）は、訳文を作り直しても・消しても残す
+        # 知らない項目（新しい版が足したもの）は、その 1 つの訳文（pdf_sha）のことなので、同じ訳文を保存し直したときと、
+        # 消したときだけ残す。訳し直して中身が変わったときは捨てる（古い訳文の値を、新しい訳文に付けて出さない）
         unknown = {k: v for k, v in own.items() if k not in ("hlc", "alive", "pdf_sha", "info")}
         if info is not None and p.has_translation_file:
             pdf_sha = _sha_file(p.translated_path)
+            if pdf_sha != own.get("pdf_sha"):
+                unknown = {}
             own = {**unknown, "hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
             applied = {"device": self.device.id, "pdf_sha": pdf_sha}
         elif info is None and base is not None:

@@ -271,8 +271,16 @@ def test_cached_file_of_a_newer_v_is_not_used_after_a_downgrade(devices, pdf, mo
     assert b.lib.find_by_sha(paper.sha256).metadata.title == "Old Title"
 
 
-@pytest.mark.parametrize("change", ["retranslate", "remove"])
-def test_unknown_keys_in_own_translation_record_survive_a_new_or_removed_translation(devices, pdf, change):
+@pytest.mark.parametrize(
+    ("change", "kept"),
+    [
+        pytest.param("resave-same-pdf", True, id="resave-same-pdf"),  # 同じ訳文を保存し直す（情報だけ変わる）
+        pytest.param("retranslate", False, id="retranslate"),  # 訳し直して中身（pdf_sha）が変わる
+        pytest.param("remove", True, id="remove"),
+    ],
+)
+def test_unknown_keys_in_own_translation_record_belong_to_that_translation(devices, pdf, change, kept):
+    """own の知らない項目は、その 1 つの訳文のこと。同じ訳文・消したときは残し、別の訳文には持ち越さない。"""
     from spectra.library import Translation
 
     a = devices("A")
@@ -283,14 +291,19 @@ def test_unknown_keys_in_own_translation_record_survive_a_new_or_removed_transla
     a.sync()
     with a.engine.state.tx() as db:
         own = json.loads(db.execute("SELECT own FROM translations WHERE sha = ?", (paper.sha256,)).fetchone()["own"])
-        own["future"] = ["kept", 2]
+        own["future"] = ["glossary-hash", 2]
         db.execute("UPDATE translations SET own = ? WHERE sha = ?", (json.dumps(own), paper.sha256))
 
-    if change == "retranslate":
-        a.lib.save_translation(paper.id, translated, replace(info, model="other", created_at=1700000010))
+    later = replace(info, model="other", created_at=1700000010)
+    if change == "resave-same-pdf":
+        a.lib.save_translation(paper.id, translated, later)
+    elif change == "retranslate":
+        a.lib.save_translation(paper.id, pdf(name="retranslated.pdf", seed=3).read_bytes(), later)
     else:
         a.lib.remove_translation(paper.id)
     a.sync()
     obj = json.loads((a.storage.root / F.translation_json_path(paper.sha256, a.info.id)).read_text(encoding="utf-8"))
-    assert obj["future"] == ["kept", 2]
-    assert obj["alive"] is (change == "retranslate")
+    assert obj["alive"] is (change != "remove")
+    assert ("future" in obj) is kept
+    if kept:
+        assert obj["future"] == ["glossary-hash", 2]

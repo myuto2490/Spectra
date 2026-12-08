@@ -240,7 +240,11 @@ class TranslationJob:
 
             # 検査
             self._report(Stage.VERIFY, 0, 1)
-            report = qa.check(original, doc, a, written, pixels=self.verify) if self.verify else qa.QAReport()
+            report = (
+                qa.check(original, doc, a, written, pixels=self.verify, drawn=render_report.drawn)
+                if self.verify
+                else qa.QAReport()
+            )
             self._report(Stage.VERIFY, 1, 1)
 
         # 保存

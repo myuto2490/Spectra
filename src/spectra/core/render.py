@@ -56,6 +56,8 @@ class RenderReport:
     kept_original: list[SegmentReport] = field(default_factory=list)
     # 消去に巻き込まれた翻訳対象外の記号を、原文から戻せなかったページ（0 始まり）
     restore_failed: list[int] = field(default_factory=list)
+    # ページ（0 始まり）ごとの、描いた訳文の範囲 (段落, 枠の番号, 範囲, 1 行の高さ)。レイアウト検査で重なりを調べる
+    drawn: dict[int, list[tuple[str, int, Rect, float]]] = field(default_factory=lambda: defaultdict(list))
 
     @property
     def shrunk(self) -> list[SegmentReport]:
@@ -393,6 +395,8 @@ class Renderer:
                     if pr.run_id in movable:
                         transplants.append((run, pr))
             report.segments.append(SegmentReport(seg.id, seg.regions[0].page, result.scale, result.fits))
+            for i, (pno, rect) in enumerate(result.used):
+                report.drawn[pno].append((seg.id, i, rect, result.line_height))
             done += 1
             if progress:
                 progress(done, total)

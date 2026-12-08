@@ -159,17 +159,41 @@ def _overlapping_lines(after: pymupdf.Page, written: list[Rect]) -> int:
     return count
 
 
+def overlapping_blocks(drawn: list[tuple[str, int, Rect, float]]) -> int:
+    """描いた訳文のブロック（段落の枠ごとの、行の字面の範囲）どうしが重なっている組の数。
+
+    drawn: (段落, 枠の番号, 範囲, 1 行の高さ)。範囲は字面（和文の字の上端から下端）なので、上下に並ぶ段落は
+    接することはあっても重ならない。1 行の高さの 1 割を超えて重なるものを数える。
+    """
+    items = sorted(drawn, key=lambda t: t[2][1])
+    count = 0
+    for k, (sid, fi, a, ha) in enumerate(items):
+        for sid2, fi2, b, hb in items[k + 1 :]:
+            if b[1] >= a[3]:
+                break
+            if (sid, fi) == (sid2, fi2):
+                continue
+            w = min(a[2], b[2]) - max(a[0], b[0])
+            h = min(a[3], b[3]) - max(a[1], b[1])
+            if w > 1.0 and h > min(ha, hb) * 0.1:
+                count += 1
+    return count
+
+
 def check(
     before: pymupdf.Document,
     after: pymupdf.Document,
     analysis: DocumentAnalysis,
     written: dict[int, list[Rect]] | None = None,
     pixels: bool = True,
+    drawn: dict[int, list[tuple[str, int, Rect, float]]] | None = None,
 ) -> QAReport:
     """before（原文）と after（翻訳後、ページ構成は同じ）を比較する。
 
     written: ページごとの訳文の描画範囲。画素比較から除外する。
+    drawn: ページごとの、描いた訳文のブロックの範囲（RenderReport.drawn）。訳文のブロックどうしの重なりを調べる。
     """
+    drawn = drawn or {}
     report = QAReport()
     written = written or {}
     for pa in analysis.pages:
@@ -188,6 +212,9 @@ def check(
         overlaps = _overlapping_lines(pf, mine_rects)
         if overlaps:
             report.issues.append(QAIssue(pno, "overlap", f"訳文が別の行と重なっています（{overlaps} か所）"))
+        blocks = overlapping_blocks(drawn.get(pno, []))
+        if blocks:
+            report.issues.append(QAIssue(pno, "overlap", f"訳文の段落が別の段落と重なっています（{blocks} か所）"))
 
         for d in pa.decisions:
             if d.translate:

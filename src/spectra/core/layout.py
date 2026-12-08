@@ -413,17 +413,24 @@ class _Trial:
 # 段落中の数式の字形の上端・下端の見積もり（字の大きさに対する比。括弧や分子・分母の字を大きめに見る）と、
 # 上下の行の字との間に空ける最小の空き（em）
 _INK_TOP, _INK_BOTTOM, _LINE_GAP = 0.8, 0.25, 0.1
+# これより上・下に届かない数式（普通の上付き・下付き文字。上に 0.96、下に 0.43 ほど）では行間を広げない。
+# 広げると、CH₄ のような下付き文字のある段落の行がすべて広がり、段落が枠からあふれる
+_TALL_UP, _DEEP_DOWN = 0.98, 0.45
 
 
 def _line_extent(line: _Line) -> tuple[float, float]:
-    """行の字形がベースラインから上・下に届く量（em）。段落中の数式（分数・添字）は上下にはみ出すことがある。"""
+    """行の字形がベースラインから上・下に届く量（em）。分数などで普通の添字より大きくはみ出す分だけを数える。"""
     up, down = ASCENT, DESCENT
     for atom in line.atoms:
         if atom.kind != AtomKind.INLINE:
             continue
         for g in atom.glyphs:
-            up = max(up, g.rise_ratio + g.size_ratio * _INK_TOP)
-            down = max(down, g.size_ratio * _INK_BOTTOM - g.rise_ratio)
+            top = g.rise_ratio + g.size_ratio * _INK_TOP
+            bottom = g.size_ratio * _INK_BOTTOM - g.rise_ratio
+            if top > _TALL_UP:
+                up = max(up, top)
+            if bottom > _DEEP_DOWN:
+                down = max(down, bottom)
     return up, down
 
 
@@ -443,7 +450,11 @@ def _extra_leading(lines: list[_Line], slots: list[tuple[int, float]], size: flo
 
 
 def _leading_fits(frames: list[Frame], slots: list[tuple[int, float]], leading: list[float], size: float, pitch: float) -> bool:
-    """広げた行間を含めても、各枠の行が枠の高さに収まるか（_frame_capacity と同じ基準）。"""
+    """広げた行間を含めても、各枠の行が枠に収まるか。
+
+    広げた分は、その枠で使っていない行の分の余白（空いている行数 × 行送り）にだけ入れる。_frame_capacity は
+    最後の行の字が枠の下端を少し越えることを許しているので、その余りまで使うと、最後の行が次の段落に重なる。
+    """
     count: dict[int, int] = {}
     extra: dict[int, float] = {}
     for li, add in enumerate(leading[: len(slots)]):
@@ -451,9 +462,7 @@ def _leading_fits(frames: list[Frame], slots: list[tuple[int, float]], leading: 
         count[fi] = count.get(fi, 0) + 1
         extra[fi] = extra.get(fi, 0.0) + add
     for fi, n in count.items():
-        fr = frames[fi]
-        h = fr.rect[3] - fr.rect[1] - _top_pad(fr, fr.style)
-        if (n - 1) * pitch + extra[fi] > h - size + size * 0.25 + 1e-6:
+        if extra[fi] > (_frame_capacity(frames[fi], size, pitch) - n) * pitch + 1e-6:
             return False
     return True
 

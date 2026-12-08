@@ -186,12 +186,28 @@ class PageGeometry:
             )
         else:
             self.content = self.page_rect
+        self.columns = _two_columns(pa, self.content)
 
     def obstacles(self, exclude_blocks: set[int], own: Rect) -> list[Rect]:
         result = [r for idx, r in self.blocks if idx not in exclude_blocks]
         # 自分を内包する背景の枠などは障害物ではない
         result += [r for r in self.others if rect_area(rect_intersect(r, own)) <= 0]
         return result
+
+
+def _two_columns(pa: PageAnalysis, content: Rect) -> tuple[float, float] | None:
+    """2 段組のページなら (左の段の右端, 右の段の左端)。1 段組なら None。
+
+    左右の半分のそれぞれに、本文の段落（2 行以上で、文字の範囲の幅の 35% 以上）が 2 つ以上あるページを 2 段組とする。
+    """
+    mid = (content[0] + content[2]) / 2
+    wide = (content[2] - content[0]) * 0.35
+    paragraphs = [d.block.bbox for d in pa.decisions if len(d.block.lines) >= 2 and d.block.bbox[2] - d.block.bbox[0] >= wide]
+    left = [b for b in paragraphs if b[2] <= mid]
+    right = [b for b in paragraphs if b[0] >= mid]
+    if len(left) < 2 or len(right) < 2:
+        return None
+    return (max(b[2] for b in left), min(b[0] for b in right))
 
 
 def _expand(region: Region, geo: PageGeometry, own_blocks: set[int], horizontal: bool, vertical: bool) -> Rect:
@@ -204,6 +220,14 @@ def _expand(region: Region, geo: PageGeometry, own_blocks: set[int], horizontal:
         band = [o for o in obstacles if o[1] < y1 - 0.5 and o[3] > y0 + 0.5]
         right_limit = min([o[0] for o in band if o[0] >= x1 - 0.5] + [geo.content[2] + margin]) - margin
         left_limit = max([o[2] for o in band if o[2] <= x0 + 0.5] + [geo.content[0] - margin]) + margin
+        # 2 段組のページでは、段の間の余白に広げない（左の段は左の段の右端まで、右の段は右の段の左端まで）
+        if geo.columns is not None:
+            left_edge, right_edge = geo.columns
+            gutter = (left_edge + right_edge) / 2  # 段の間の余白の中央より左にある枠は、左の段の枠
+            if x1 <= gutter:
+                right_limit = min(right_limit, max(x1, left_edge))
+            if x0 >= gutter:
+                left_limit = max(left_limit, min(x0, right_edge))
         if region.style.align.value == "center":
             room = max(0.0, min(right_limit - x1, x0 - left_limit))
             x0, x1 = x0 - room, x1 + room

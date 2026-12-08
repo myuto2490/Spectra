@@ -233,7 +233,7 @@ class BlockStats:
         self.cjk = len(_CJK.findall(plain))
         # 送り幅だけで等幅としたフォント（名前は不明）は、その文字がコードらしいときだけ等幅として数える。
         # 送り幅が揃っていても英語の文章（作りの雑な PDF の /Widths、等幅の書体で組んだ要旨・見出し）は訳す
-        width_mono_is_code = bool(width_mono) and _looks_like_code("".join(t for t, m in ordered if m is None))
+        width_mono_is_code = bool(width_mono) and _looks_like_code([t for t, m in ordered if m is None])
         if width_mono_is_code:
             self.mono_chars += width_mono
         resolved = [(t, width_mono_is_code if m is None else m) for t, m in ordered]
@@ -245,12 +245,13 @@ class BlockStats:
         self.italic_only = self.letters > 0 and upright == 0
 
 
-_CODE_TOKEN = re.compile(r"\w\(|\w_\w|[{};]|[=!<>]=|->|::|\w\.\w+\(|\w\[")
+# 英語の文にも出る書き方は除く: 文の中の ";"（行末の ";" だけ数える）、引用の "Smith(2020)"（"(" の後が数字）
+_CODE_TOKEN = re.compile(r"\w\((?!\d)|\w_\w|[{}]|;\s*$|[=!<>]=|->|::|\w\[")
 
 
-def _looks_like_code(text: str) -> bool:
-    """コードらしい書き方（"f(" "a_b" "{" ";" "==" "->" "x[") が 2 つ以上ある。英語の文には、ほとんど無い。"""
-    return len(_CODE_TOKEN.findall(text)) >= 2
+def _looks_like_code(texts: list[str]) -> bool:
+    """コードらしい書き方（"f(" "a_b" "{" 行末の ";" "==" "->" "x["）が 2 つ以上ある。英語の文には、ほとんど無い。"""
+    return sum(len(_CODE_TOKEN.findall(t)) for t in texts) >= 2
 
 
 def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:

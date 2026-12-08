@@ -433,3 +433,18 @@ def test_equations_written_in_words_keep_a_unicode_math_font_math():
         "y",
     ]
     assert not _profile([("CambriaMath", t) for t in eqs]).text
+
+
+@pytest.mark.parametrize(
+    ("texts", "code"),
+    [
+        (["We use three settings; the first is fast; the second is slow"], False),
+        (["as shown by Smith(2020) and Lee(2021) in earlier work"], False),
+        (["sample_cache.append(channel.read_raw())"], True),
+        (["int main() {", "  return 0;"], True),
+    ],
+)
+def test_code_like_writing(texts, code):
+    from spectra.core.classify import _looks_like_code
+
+    assert _looks_like_code(texts) == code

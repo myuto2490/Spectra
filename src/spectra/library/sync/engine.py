@@ -72,7 +72,7 @@ class SyncReport:
     imported: int = 0
     changes: list[RemoteChange] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    read_only: bool = False  # 同期フォルダの形式が新しすぎる
+    read_only: bool = False  # 同期フォルダの形式が新しすぎるので、同期を止めた（読みも書きもしない）
     disk_full: int = 0  # このパソコンの空き容量が足りずに書き出し・取り込みできなかった件数
 
 
@@ -427,7 +427,7 @@ class SyncEngine:
             self._devices = [me, *sorted(summaries.values(), key=lambda d: -(d.last_seen or 0))]
 
     def _newer_format(self, remote: dict) -> bool:
-        """ほかの端末が、この版より新しい形式を書いていれば True（同期を読み取り専用にする）。"""
+        """ほかの端末が、この版より新しい形式を書いていれば True（その回の同期を最初で止める。ほかの端末の変更も反映しない）。"""
         return any(d["format"] > FORMAT for d in remote["devices"] if d.get("device") != self.device.id)
 
     def _write_device(self, names: set[str]) -> None:

@@ -2002,7 +2002,7 @@ class MainWindow(QMainWindow):
             self._show_banner(
                 "warning",
                 "別のパソコンで新しい Spectra が使われています",
-                "このパソコンの Spectra を更新してください。それまでは、ほかのパソコンの変更を読むだけにします。",
+                "このパソコンの同期を一時停止しています。Spectra を更新すると、同期が再開します。手元のライブラリはそのまま使えます。",
             )
 
     def _on_remote_changes(self, changes) -> None:

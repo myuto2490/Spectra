@@ -757,6 +757,17 @@ def test_disk_full_banner(make_window):
     assert "空き容量が足りないため、3 件の論文を保存できませんでした" in w.banner._title.text()
 
 
+def test_newer_sync_format_banner_matches_what_sync_does(make_window):
+    """同期フォルダの形式が新しいときは、同期を最初で止める（ほかのパソコンの変更も反映しない）。案内もそのとおりに言う。"""
+    app, w = make_window(enabled=False)
+    from spectra.library.sync import SyncReport
+
+    w._on_synced(SyncReport(read_only=True))
+    body = w.banner._body.text()
+    assert "一時停止" in body and "更新すると、同期が再開します" in body
+    assert "読むだけ" not in body
+
+
 def test_waiting_paper_cannot_be_translated_and_wording_is_consistent(make_window, tmp_path, cloud):
     (cloud / "Spectra Sync").mkdir(parents=True)
     app, w = make_window()

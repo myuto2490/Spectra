@@ -155,10 +155,14 @@ class Library:
         self._quiet = threading.local()
         with self._lock:
             self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._migrate()
+            # 版の確認は、どちらの DB にも書き込む前に両方について行う（state だけが新しいときに、
+            # library.sqlite3 だけが先に移行された状態で止まらないように）
+            self._check_version("main", len(MIGRATIONS))
             self._db.execute("ATTACH DATABASE ? AS state", (str(self.root / STATE_DB_NAME),))
+            self._check_version("state", len(STATE_MIGRATIONS))
+            self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA state.journal_mode=WAL")
+            self._migrate()
             self._migrate_state()
             self._db.execute(NOTES_TABLE)
             self._db.execute(ANNOTATIONS_TABLE)
@@ -181,14 +185,21 @@ class Library:
                 raise
             self._db.execute("COMMIT")
 
-    def _migrate(self) -> None:
-        version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
-        if version > len(MIGRATIONS):
+    def _version(self, schema: str) -> int:
+        return int(self._db.execute(f"PRAGMA {schema}.user_version").fetchone()[0])
+
+    def _check_version(self, schema: str, known: int) -> None:
+        """schema の版がこのアプリの知っている数より大きければ、何も書かずに閉じて止まる。"""
+        if self._version(schema) > known:
             self._db.close()
             raise LibraryError(
                 "新しいバージョンの Spectra で作成されたライブラリです。",
                 hint="Spectra を最新版に更新してください。",
             )
+
+    def _migrate(self) -> None:
+        self._check_version("main", len(MIGRATIONS))
+        version = self._version("main")
         for number, script in enumerate(MIGRATIONS[version:], version + 1):
             log.info("migrating library to version %d", number)
             try:
@@ -199,13 +210,8 @@ class Library:
                 raise
 
     def _migrate_state(self) -> None:
-        version = int(self._db.execute("PRAGMA state.user_version").fetchone()[0])
-        if version > len(STATE_MIGRATIONS):
-            self._db.close()
-            raise LibraryError(
-                "新しいバージョンの Spectra で作成されたライブラリです。",
-                hint="Spectra を最新版に更新してください。",
-            )
+        self._check_version("state", len(STATE_MIGRATIONS))
+        version = self._version("state")
         for number, script in enumerate(STATE_MIGRATIONS[version:], version + 1):
             try:
                 self._db.executescript(

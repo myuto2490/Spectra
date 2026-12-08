@@ -97,3 +97,18 @@ def test_names_near_the_new_math_fonts_are_text(name):
 @pytest.mark.parametrize("name", ["NimbusMonL-Regu", "ABCDEF+NimbusMonL-Bold", "t1xtt", "t1xbtt"])
 def test_more_mono_fonts_by_name(name):
     assert is_mono_font(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["Symbol", "ABCDEF+Symbol", "SymbolMT", "Symbol-Bold", "Symbol,Italic", "SymbolPS", "Symbol1", "SYMBOL"]
+)
+def test_adobe_symbol_fonts_stay_math(name):
+    assert is_math_font(name)
+    assert decode_symbol_font(name, "a") == "α"
+
+
+@pytest.mark.parametrize("name", ["SymbolicPressText", "Symbology-Regular", "ABCDEF+SymbolicSans"])
+def test_names_that_only_start_with_symbol_are_text(name):
+    """"Symbolic…" のように小文字が続く名前は Adobe の Symbol ではない（英字をギリシャ文字に変えない）。"""
+    assert not is_math_font(name)
+    assert decode_symbol_font(name, "alpha") == "alpha"

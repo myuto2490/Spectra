@@ -31,7 +31,7 @@ _MATH_FONT = re.compile(
         stix.*math | xits.*math | cambria.?math | latinmodern.?math | asana.?math |
         tex.?gyre.*math | fira.?math | garamond.?math | libertinus.?math |
         MTSY | MTMI | MTEX | MT.?Extra | Euclid | esint | stmary | wasy | bbm | dsrom |
-        Symbol | SymbolMT | MathematicalPi | Mathematica | MathJax | KaTeX_(?!Main) |
+        Symbol(?-i:(?![a-z])) | MathematicalPi | Mathematica | MathJax | KaTeX_(?!Main) |
         Adv(PSMP | PSSym | PSMSAM | PSMSBM | MTSY | MTMI | MTEX | Pi\d | MacMthSy\w* | Els-ent\d+) |
         RMTMI | RBLMI | BLEX\d*$ | TeX-math[ab] | MarVoSym
     )""",
@@ -213,6 +213,10 @@ def _same_family(a: str, b: str) -> bool:
     return strip.sub("", a).lower()[:5] == strip.sub("", base_name(b)).lower()[:5]
 
 
+# Adobe の Symbol フォント（Symbol・SymbolMT・Symbol-Bold・Symbol,Italic・SymbolPS・Symbol1 など）。
+# "Symbolic…" のように小文字が続く名前は、別の（本文用の）フォント
+_ADOBE_SYMBOL = re.compile(r"^(?i:symbol)(?![a-z])")
+
 # Adobe Symbol エンコーディング（ToUnicode の無い Symbol フォントは英字として取り出される）
 _SYMBOL_MAP = str.maketrans(
     "abgdezhqiklmnxoprstufcywjvJVABGDEZHQIKLMNXOPRSTUFCYW",
@@ -222,8 +226,7 @@ _SYMBOL_MAP = str.maketrans(
 
 def decode_symbol_font(font: str, text: str) -> str:
     """Symbol フォントのスパンで英字になってしまった文字をギリシャ文字に戻す。"""
-    name = base_name(font).lower()
-    if not name.startswith("symbol") or not text.isascii():
+    if not _ADOBE_SYMBOL.match(base_name(font)) or not text.isascii():
         return text
     return text.translate(_SYMBOL_MAP)
 

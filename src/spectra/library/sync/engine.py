@@ -157,6 +157,20 @@ class SyncEngine:
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._devices: list[DeviceSummary] = []
+        self._forget_parsed_by_other_version()
+
+    def _forget_parsed_by_other_version(self) -> None:
+        """ほかの版のアプリが解析した、同期フォルダのファイルの中身を捨てる（アップデートの後に 1 回だけ全部読み直す）。
+
+        解析は知らない項目を捨てるので、古い版の解析結果を使い続けると、新しい版で足した項目を、ほかの端末が
+        ファイルを書き直すまで読まない（大きさ・時刻が同じなら読み直さないため）。版を下げたときも読み直す。
+        """
+        parser = f"{__version__}/{FORMAT}/{F.FILE_VERSION}"
+        if self.state.get_meta("parsed_by") == parser:
+            return
+        with self.state.tx() as db:
+            db.execute("DELETE FROM remote_files")
+            db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('parsed_by', ?)", (parser,))
 
     # -- 通知 ------------------------------------------------------------------
 

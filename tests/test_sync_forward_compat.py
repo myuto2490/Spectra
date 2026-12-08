@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -153,3 +155,42 @@ def test_unknown_keys_in_own_collection_record_are_written_back(devices):
     obj = json.loads((a.storage.root / F.collection_path(uid, a.info.id)).read_text(encoding="utf-8"))
     assert obj["future"] == "kept"
     assert obj["name"][0] == "Reading list"
+
+
+# -- 古い版の解析結果を、アップデートの後に使い続けない ---------------------------------------------
+
+
+def test_files_parsed_by_an_older_version_are_read_again_after_update(devices, pdf, monkeypatch):
+    a, b = devices("A"), devices("B")
+    paper = a.lib.add(pdf(seed=1))[0]
+    a.sync()
+    path = F.state_path(paper.sha256, a.info.id)
+    old = time.time() - 3600  # 最近変わったファイルは毎回読み直すので、時刻を古くする
+    os.utime(a.storage.root / path, (old, old))
+    b.sync()
+    parsed = b.engine.state.query("SELECT data FROM remote_files WHERE path = ?", (path,))
+    assert "future_field" not in json.loads(parsed[0]["data"])
+    b.engine.close()
+
+    # B を、新しい項目を読む版に更新した（A のファイルは書き直されていない）
+    original = F.parse_paper_state
+
+    def newer_parser(obj, sha):
+        data = original(obj, sha)
+        return {**data, "future_field": True} if data is not None else None
+
+    monkeypatch.setattr(F, "parse_paper_state", newer_parser)
+    monkeypatch.setattr(engine_module, "__version__", "99.0.0")
+    b.engine = SyncEngine(b.lib, b.storage, b.info, clock=HybridClock(b.info.id))
+    reads = len(b.storage.reads)
+    b.sync()
+    assert path in b.storage.reads[reads:]  # 大きさ・時刻が同じでも読み直す
+    parsed = b.engine.state.query("SELECT data FROM remote_files WHERE path = ?", (path,))
+    assert json.loads(parsed[0]["data"])["future_field"] is True
+
+    # 同じ版のまま起動し直したときは読み直さない
+    b.engine.close()
+    b.engine = SyncEngine(b.lib, b.storage, b.info, clock=HybridClock(b.info.id))
+    reads = len(b.storage.reads)
+    b.sync()
+    assert path not in b.storage.reads[reads:]

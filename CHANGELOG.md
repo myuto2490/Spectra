@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-08
+
 ### 変更
 
 - 数式・記号・等幅（プログラムのコード）のフォントを、名前の一覧だけでなく、文書の中でそのフォントが組んでいる文字から見分けるようにしました。見たことのない名前のフォントでも、文書全体で演算子・ギリシャ文字だけを 1 文字ずつ組んでいれば数式とし、送り幅（文字の幅）がすべて同じで英字の文章を組んでいれば等幅とします。根拠が弱いとき（使われている数が少ない、英単語・アクセント字の語（"été" など）・ギリシャ語の語や、語の途中の文字（複合語のハイフン、別のフォントで組んだ "é" など）、英語の文の中の "a" "I" を組んでいる、など）は、これまでどおり名前だけで判定し、本文を訳さなくなる方向には倒しません。中身から数式とみなしたフォントは、その文字だけを数式として保護し、同じ段落の斜体の文字や記号表（Nomenclature）の判定には使いません。ページの範囲を指定して訳すときも、判定の根拠は文書全体から取るので、全ページを訳したときと結果が変わりません。判定はフォントごとに文書で 1 回だけ行い、解析の時間はほとんど変わりません
@@ -269,7 +271,7 @@
 **コマンドラインツール**
 - `spectra translate` / `spectra estimate` / `spectra key`
 
-[Unreleased]: https://github.com/myuto2490/Spectra/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/myuto2490/Spectra/compare/v0.5.2...HEAD
 [0.1.0]: https://github.com/myuto2490/Spectra/releases/tag/v0.1.0
 [0.1.1]: https://github.com/myuto2490/Spectra/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/myuto2490/Spectra/compare/v0.1.1...v0.1.2
@@ -288,3 +290,4 @@
 [0.4.7]: https://github.com/myuto2490/Spectra/compare/v0.4.6...v0.4.7
 [0.5.0]: https://github.com/myuto2490/Spectra/compare/v0.4.7...v0.5.0
 [0.5.1]: https://github.com/myuto2490/Spectra/compare/v0.5.0...v0.5.1
+[0.5.2]: https://github.com/myuto2490/Spectra/compare/v0.5.1...v0.5.2

@@ -75,8 +75,11 @@ def is_math_font(font: str) -> bool:
     if _ADV_NUMBERED.match(name):
         return name not in _TEXT_FONTS.get()
     profile = _PROFILE.get()
-    if profile is not None and name in profile.math:
-        return True
+    if profile is not None:
+        if name in profile.math:
+            return True
+        if name in profile.text:
+            return False
     return _is_named_math_font(name)
 
 
@@ -90,6 +93,9 @@ def is_named_math_font(font: str) -> bool:
     name = base_name(font)
     if _ADV_NUMBERED.match(name):
         return name not in _TEXT_FONTS.get()
+    profile = _PROFILE.get()
+    if profile is not None and name in profile.text:
+        return False  # 名前は数式だが、この文書では英語の文章を組んでいる（STIX Two Math の本文など）
     return _is_named_math_font(name)
 
 
@@ -218,6 +224,7 @@ class FontProfile:
 
     math: frozenset[str] = frozenset()  # 中身から数式・記号のフォントとしたもの
     mono: frozenset[str] = frozenset()  # 送り幅から等幅としたもの
+    text: frozenset[str] = frozenset()  # 名前は数式だが、英語の文章を組むので本文としたもの
     reasons: Mapping[str, str] = field(default_factory=dict)  # 判定の理由（フォント名と数だけ。本文は含めない）
 
 
@@ -279,7 +286,40 @@ _WORD3 = re.compile(r"[A-Za-z]{3,}")
 # 送り幅を調べる関数。フォント名を受け取り、幅を持つグリフがすべて同じ幅で、その数が十分なら True
 UniformWidths = Callable[[str], bool]
 
+# 名前は数式でも、本文として使われることがある Unicode の数式フォントの系統。CM・LM・tx・px・Symbol・Adv・MT* の
+# 数式フォントは、英字を組んでいても数式の変数（斜体の 1 文字や関数名）なので対象にしない
+_UNICODE_MATH = re.compile(
+    r"(stix.*math|xits.*math|cambria.?math|libertinus.?math|garamond.?math|fira.?math|asana.?math|tex.?gyre.*math)",
+    re.IGNORECASE,
+)
+# 本文に戻す条件（保守的に。迷えば名前の判定のまま）
+_MIN_TEXT_WORDS = 20  # 異なる英単語（3 文字以上）
+_MIN_TEXT_SENTENCES = 0.5  # 文らしいスパン（英単語 3 つ以上）の割合。数式は 1 つのスパンに英単語をほとんど持たない
+_MAX_TEXT_SINGLE = 0.3  # 1 文字のスパンの割合
+_MIN_TEXT_LETTERS = 0.7  # 英字の割合
+
 _ENDS_WITH_LETTERS = re.compile(r"[A-Za-z]{2}$")
+
+
+@dataclass
+class _Prose:
+    spans: int = 0
+    single: int = 0
+    chars: int = 0
+    letters: int = 0
+    sentences: int = 0
+    words: set[str] = field(default_factory=set)  # _MIN_TEXT_WORDS で数えるのを打ち切る
+
+    def add(self, t: str) -> None:
+        self.spans += 1
+        self.single += len(t) == 1
+        n = sum(not c.isspace() for c in t)
+        self.chars += n
+        self.letters += sum(c.isascii() and c.isalpha() for c in t)
+        words = _WORD3.findall(t)
+        self.sentences += len(words) >= 3
+        if len(self.words) < _MIN_TEXT_WORDS:
+            self.words.update(w.lower() for w in words)
 _STARTS_WITH_LETTERS = re.compile(r"^[A-Za-z]{2}")
 
 
@@ -298,13 +338,18 @@ def build_font_profile(
     本文用の名前のフォントでも、その文書で "=" "+" などの演算子だけを組んでいれば数式とする。
     """
     usage: dict[str, _Usage] = defaultdict(_Usage)
+    prose: dict[str, _Prose] = defaultdict(_Prose)  # 名前が Unicode の数式フォントのもの
     body = base_name(body_font)
     for line in lines:
         spans = list(line)
         for i, (font, text) in enumerate(spans):
             name = base_name(font)
             t = text.strip()
-            if not t or name == body or _ADV_NUMBERED.match(name) or _is_named_math_font(name):
+            if not t or name == body or _ADV_NUMBERED.match(name):
+                continue
+            if _is_named_math_font(name):
+                if _UNICODE_MATH.search(name):
+                    prose[name].add(t)
                 continue
             u = usage[name]
             u.spans += 1
@@ -328,6 +373,19 @@ def build_font_profile(
     math: set[str] = set()
     mono: set[str] = set()
     reasons: dict[str, str] = {}
+    text: set[str] = set()
+    for name, p in prose.items():
+        if (
+            len(p.words) >= _MIN_TEXT_WORDS
+            and p.sentences >= p.spans * _MIN_TEXT_SENTENCES
+            and p.single < p.spans * _MAX_TEXT_SINGLE
+            and p.letters >= p.chars * _MIN_TEXT_LETTERS
+        ):
+            text.add(name)
+            reasons[name] = (
+                f"content-text spans={p.spans} sentences={p.sentences} single={p.single} words>={len(p.words)} "
+                f"letters={p.letters}/{p.chars}"
+            )
     for name, u in usage.items():
         # 等幅: 英字の文章を組み、送り幅がすべて同じもの。スキャンの OCR の透明な文字（GlyphLessFont）は、
         # 送り幅が揃っていても本文なので除く。送り幅は、ここまでの条件を満たす候補だけ調べる
@@ -354,7 +412,7 @@ def build_font_profile(
             reasons[name] = (
                 f"content-math spans={u.spans} single={u.single} words=0 symbols={u.symbols}/{u.chars}"
             )
-    return FontProfile(math=frozenset(math), mono=frozenset(mono), reasons=reasons)
+    return FontProfile(math=frozenset(math), mono=frozenset(mono), text=frozenset(text), reasons=reasons)
 
 
 _NUMBER = re.compile(rb"-?\d+(?:\.\d+)?|\[|\]")

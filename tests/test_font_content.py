@@ -325,3 +325,55 @@ def test_analysis_inside_another_documents_analysis_uses_its_own_fonts():
         analysis = analyze_document(doc)
     assert analysis.body_size == standalone.body_size == 11.0  # 本文の推定は名前だけで（外側の判定を使わない）
     assert _find(analysis, LOREM[0]).translate
+
+
+# ---- 名前は数式だが、英語の文章を組むフォント（本文に戻す） ---------------------------------
+
+_SENTENCES = [
+    "The detector records faint signals from distant clouds",
+    "Each observation was calibrated against a reference source",
+    "We repeated the measurement on three consecutive nights",
+    "The resulting spectra show a clear absorption feature near",
+    "Our model reproduces the observed line shape quite well",
+]
+
+
+def test_unicode_math_font_that_sets_sentences_is_text():
+    from spectra.core.fonts import font_profile, is_math_font, is_named_math_font
+
+    profile = _profile([("ABCDEF+STIXTwoMath-Regular", t) for t in _SENTENCES])
+    assert profile.text == {"STIXTwoMath-Regular"}
+    assert is_math_font("STIXTwoMath-Regular")  # 文書の外では名前どおり
+    with font_profile(profile):
+        assert not is_math_font("STIXTwoMath-Regular")
+        assert not is_named_math_font("STIXTwoMath-Regular")
+
+
+@pytest.mark.parametrize(
+    "name", ["CMMI10", "LMMathItalic10-Regular", "rtxmi", "Symbol", "SymbolicPressText", "AdvPSMP10", "MTMI"]
+)
+def test_legacy_math_fonts_are_not_returned_to_text(name):
+    """CM・LM・tx・Symbol・Adv・MT* の数式フォントは、英字を組んでいても本文に戻さない（数式の変数・関数名）。"""
+    assert not _profile([(name, t) for t in _SENTENCES]).text
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        pytest.param(["E = mc2", "x", "y", "α + β", "sin θ", "max", "exp(−x)", "log n"], id="equations"),
+        pytest.param([w for s in _SENTENCES for w in s.split()], id="words-one-by-one"),  # 文になっていない
+        pytest.param(_SENTENCES[:2], id="too-few-words"),
+    ],
+)
+def test_unicode_math_font_without_strong_prose_evidence_stays_math(texts):
+    assert not _profile([("STIXTwoMath-Regular", t) for t in texts]).text
+
+
+def test_paragraph_in_a_unicode_math_font_is_translated():
+    """本文を名前が数式のフォント（STIX Two Math）で組んだ文書でも、英語の段落は訳す。"""
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for i, line in enumerate(_SENTENCES * 2):
+        page.insert_text((56.0, 80.0 + 14.0 * i), line, fontname=BODY, fontsize=11.0)
+    doc = _rename_font(doc, 0, BODY, "STIXTwoMath-Regular")
+    assert _find(analyze_document(doc), "detector records").translate

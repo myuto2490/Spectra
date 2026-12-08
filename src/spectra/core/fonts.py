@@ -298,6 +298,7 @@ class _Usage:
     words: int = 0  # 3 文字以上の英字の続きの数（等幅の候補にだけ使う。数えるのは打ち切る）
     has_word: bool = False
     in_word: int = 0  # 前後とも空白なしで英字 2 字以上に挟まれたスパン（"non" "−" "linear"）
+    article: int = 0  # 英語の文の中の 1 文字の語（"a" "A" "I"）だけのスパン
 
 
 # 送り幅から等幅とする条件
@@ -368,8 +369,8 @@ def build_font_profile(
     数式とするのは、名前で数式でも番号名の Elsevier のフォントでもなく、本文のフォント（body_font）でもなく、
     文書全体で英字の続き（英単語・合字の "ff"）を 1 つも組まず、1 文字のスパンが多く、組む文字（句読点を含む）の
     多くが数式の記号のもの。句読点（"/" など）が多いフォントは、本文の URL などを組むことがあるので数式としない。
-    語の途中の字（"non−linear" の "−"、代替フォントの "é"）を 1 つでも組むフォントは、数式とすると語の途中に
-    プレースホルダが入るので、数式としない。
+    語の途中の字（"non−linear" の "−"、代替フォントの "é"）や、英語の文の中の冠詞（"chose a stable …" の "a"）を
+    1 つでも組むフォント（演算子にも使う代替のフォント）は、数式とすると文の一部を保護するので、数式としない。
     本文用の名前のフォントでも、その文書で "=" "+" などの演算子だけを組んでいれば数式とする。
     """
     usage: dict[str, _Usage] = defaultdict(_Usage)
@@ -393,6 +394,8 @@ def build_font_profile(
                 u.has_word = True
             if u.words < _MIN_MONO_WORDS:
                 u.words += len(_WORD3.findall(t))
+            if t in ("a", "A", "I") and len(_WORD3.findall(" ".join(x for _, x in spans))) >= 2:
+                u.article += 1
             if (
                 t == text
                 and 0 < i < len(spans) - 1
@@ -441,6 +444,7 @@ def build_font_profile(
             u.spans >= _MIN_SPANS
             and not u.has_word
             and not u.in_word
+            and not u.article
             and u.single >= u.spans * _MIN_SINGLE
             and u.symbols >= _MIN_SYMBOLS
             and u.symbols >= u.chars * _MIN_SYMBOL_SHARE

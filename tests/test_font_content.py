@@ -488,3 +488,13 @@ def test_long_symbol_run_in_prose_is_not_passed_as_text(glyphs):
     unit = build_unit(BlockDecision(_block(line), BlockKind.BODY), 595.0, "Times-Roman")
     assert glyphs not in unit.markup
     assert "<x id=" in unit.markup and "coefficients" in unit.markup
+
+
+def test_fallback_font_that_sets_an_english_article_is_not_math():
+    """演算子にも使う代替のフォントが、英語の文の中の "a" も組んでいれば、数式としない（冠詞を保護しない）。"""
+    from spectra.core.fonts import build_font_profile
+
+    ops = [[("Qzqfall", c)] for c in "+=+=="]
+    article = [[("Times-Roman", "The technician chose "), ("Qzqfall", "a"), ("Times-Roman", " stable reading")]]
+    assert build_font_profile(ops + article, "Times-Roman").math == frozenset()
+    assert build_font_profile(ops + [[("Qzqfall", "+")]], "Times-Roman").math == {"Qzqfall"}

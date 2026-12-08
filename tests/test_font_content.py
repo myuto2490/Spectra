@@ -523,3 +523,18 @@ def test_page_range_uses_the_whole_document_as_evidence():
     src = [s.source for s in whole.segments if "ratio of flux 0" in s.source]
     assert src == [s.source for s in first_only.segments if "ratio of flux 0" in s.source]
     assert "=" in src[0].replace('id="', "")  # 文書全体では本文のフォントなので、"=" は文字のまま
+
+
+def test_url_at_the_end_of_a_line_does_not_extend_into_code_on_the_next_line():
+    """行末の URL の一致を、次の行の等幅のコードまで広げない（コードのブロックは訳さない）。"""
+    from spectra.core.classify import BlockStats
+
+    block = _block(
+        _line(
+            _span("See the repository at", "Times-Roman", 9.0, 50, 140, 100),
+            _span("https://example.org/tool", "Courier", 9.0, 142, 260, 100),
+        ),
+        _line(_span("result=compute_flux(alpha,beta,gamma)+offset*scale-bias/norm**2", "Courier", 9.0, 50, 360, 111)),
+    )
+    st = BlockStats(block)
+    assert st.code_chars / st.chars > 0.5  # 次の行のコードは、コードとして数える

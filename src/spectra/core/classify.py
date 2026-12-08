@@ -199,6 +199,7 @@ class BlockStats:
         upright = 0  # 立体（斜体でない）の英字の数
         main_size = _main_size(block) if has_math else 0.0
         subscripts = _subscripts(block)
+        line_starts = {id(ln.spans[0]) for ln in block.lines[1:] if ln.spans}
         for span in block.spans:
             t = span.text.strip()
             n = len(t)
@@ -210,6 +211,8 @@ class BlockStats:
             ):
                 self.math_chars += n
                 continue
+            if id(span) in line_starts and ordered:
+                ordered.append(("\n", False))  # URL は行の境目で切る（次の行のコードまで URL にしない）
             if is_named_mono_font(span.font):
                 self.mono_chars += n
                 ordered.append((span.text, True))
@@ -273,7 +276,7 @@ def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:
 
     等幅で組んだメールアドレス・URL（"Corresponding author: name@example.org"）は、等幅でない文章（英単語 2 つ以上）が
     横にあればコードではない。URL だけの脚注（"8 http://…"）は、これまでどおりコードとして残す。
-    URL は複数のスパンに分かれることがあるので、スパンを元の順に区切らずにつないで探し、見つかったリンクの範囲にある
+    URL は複数のスパンに分かれることがあるので、スパンを元の順に（行の境目には改行を入れて）つないで探し、見つかったリンクの範囲にある
     等幅の文字だけを引く（等幅でない文言の空白で URL は切れるので、その先のコードまでは引かない）
     """
     if not mono_chars:

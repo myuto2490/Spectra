@@ -1,0 +1,45 @@
+{
+ "collections": {
+  "a744d6ecdb0e408eb4a14a5ff7320b32": [
+   true,
+   "1796733840330.000000.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ]
+ },
+ "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "fields": {
+  "arxiv_id": [
+   "0000.00000",
+   "1796733840330.000004.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  "source": [
+   "arxiv",
+   "1796733840330.000005.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  "title": [
+   "Synthetic Paper Beta",
+   "1796733840330.000002.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  "year": [
+   2023,
+   "1796733840330.000003.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ]
+ },
+ "file": {
+  "added_at": 1796733840.320394,
+  "name": "beta.pdf",
+  "pages": 2
+ },
+ "kind": "paper",
+ "life": [
+  true,
+  "1796733840330.000006.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ ],
+ "note": null,
+ "opened": null,
+ "sha": "4022ab3eb5d7b43d113d9a1d68da4affa740bdeb6efe992e85040ba67e89e4f3",
+ "v": 1
+}

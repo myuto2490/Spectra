@@ -1,0 +1,65 @@
+{
+ "collections": {
+  "bd250e671cdb4fdc832fe6a65961f337": [
+   true,
+   "1796733840600.000005.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ]
+ },
+ "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "fields": {
+  "authors": [
+   [
+    {
+     "family": "Tester",
+     "given": "Ada"
+    },
+    {
+     "family": "Sample",
+     "given": "Bo"
+    }
+   ],
+   "1796733840600.000012.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   true
+  ],
+  "favorite": [
+   true,
+   "1796733840600.000015.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  "source": [
+   "manual",
+   "1796733840600.000014.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  "title": [
+   "Synthetic Paper Alpha",
+   "1796733840600.000011.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   true
+  ],
+  "year": [
+   2024,
+   "1796733840600.000013.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   true
+  ]
+ },
+ "file": {
+  "added_at": 1796733840.588438,
+  "name": "alpha.pdf",
+  "pages": 3
+ },
+ "kind": "paper",
+ "life": [
+  true,
+  "1796733840600.000016.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ ],
+ "note": {
+  "hlc": "1796733840600.000017.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "text": "ノートの本文（作り物）\n2 行目",
+  "vv": {
+   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1796733840600.000017.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+ },
+ "opened": null,
+ "sha": "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1",
+ "v": 1
+}

@@ -1,0 +1,30 @@
+{
+ "collections": {},
+ "device": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+ "fields": {
+  "source": [
+   "heuristic",
+   "1796733840615.000001.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   false
+  ],
+  "title": [
+   "Synthetic Paper Delta (from B)",
+   "1796733840615.000000.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   false
+  ]
+ },
+ "file": {
+  "added_at": 1796733840.614284,
+  "name": "delta.pdf",
+  "pages": 1
+ },
+ "kind": "paper",
+ "life": [
+  true,
+  "1796733840615.000002.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+ ],
+ "note": null,
+ "opened": null,
+ "sha": "c0c380dcd3e935d39d755f7bf13607e88db28228c2d80ba30e1a189c2c160d3b",
+ "v": 1
+}

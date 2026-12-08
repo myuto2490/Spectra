@@ -1,0 +1,40 @@
+{
+ "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "items": {
+  "00f1d3e9fd844058b69fbdc48666e7c8": {
+   "color": [
+    "pink",
+    "1796733840600.000022.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "comment": {
+    "hlc": "1796733840600.000022.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "text": "付箋のコメント",
+    "vv": {
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1796733840600.000022.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   },
+   "created_at": 1796733840.593463,
+   "kind": [
+    "note",
+    "1796733840600.000022.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "life": [
+    true,
+    "1796733840600.000022.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "page": 0,
+   "quads": [
+    [
+     400.0,
+     400.0,
+     400.0,
+     400.0
+    ]
+   ],
+   "quote": ""
+  }
+ },
+ "kind": "annotations",
+ "sha": "4022ab3eb5d7b43d113d9a1d68da4affa740bdeb6efe992e85040ba67e89e4f3",
+ "v": 1
+}

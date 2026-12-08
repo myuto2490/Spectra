@@ -294,9 +294,10 @@ class SyncEngine:
                 continue
             try:
                 obj = F.decode(self.storage.read_bytes(e.path, limit=F.MAX_JSON_BYTES))
-                if obj is not None and F.newer_file(obj):
+                if obj is not None and key[0] != "devices" and F.newer_file(obj):
                     # この版より新しい形のファイル（v > FILE_VERSION）は、意味を取り違えるおそれがあるので読まない。
-                    # 記録も残さない（アプリを更新したら、大きさ・時刻が同じでも読み直す）
+                    # 記録も残さない（アプリを更新したら、大きさ・時刻が同じでも読み直す）。端末の情報は対象にしない
+                    # （形式の版 format を見て同期を止めるために、v があっても必ず読む）
                     with self.state.tx() as db:
                         db.execute("DELETE FROM remote_files WHERE path = ?", (e.path,))
                     continue

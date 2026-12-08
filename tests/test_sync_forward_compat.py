@@ -212,3 +212,14 @@ def test_newer_format_stops_before_reading_other_files(devices, pdf):
     assert all(p.startswith("devices/") for p in b.storage.reads[reads:])  # 端末の情報のほかは読まない
     after = b.engine.state.query("SELECT path, data FROM remote_files WHERE path NOT LIKE 'devices/%' ORDER BY path")
     assert [tuple(r) for r in after] == [tuple(r) for r in before]  # 解析結果も記録しない
+
+
+def test_device_info_with_a_newer_v_is_still_read_to_stop_sync(devices, pdf):
+    a, b = devices("A"), devices("B")
+    a.lib.add(pdf(seed=1))
+    results = (a.sync(), b.sync())
+    assert not any(r.read_only for r in results)
+    future = b.storage.root / "devices" / f"{'f' * 32}.json"
+    body = {"kind": "device", "v": F.FILE_VERSION + 1, "device": "f" * 32, "format": 999}
+    future.write_text(json.dumps(body), encoding="utf-8")
+    assert b.sync().read_only is True  # 端末の情報に v が付いても、format を見て止める

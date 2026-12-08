@@ -230,10 +230,11 @@ class SyncEngine:
             self._recover_pending()
             listing = self.storage.list()
             names = {e.path for e in listing}
-            remote = self._refresh_remote(listing, report)
-            if self._newer_format(remote):
+            # 端末の情報だけを先に読み、形式が新しければ、ほかのファイルは読まずに止める（解析結果も記録しない）
+            if self._newer_format(self._refresh_remote(listing, report, devices=True)):
                 report.read_only = True
                 return report
+            remote = self._refresh_remote(listing, report)
             if "format.json" not in names:
                 try:
                     self.storage.write_atomic("format.json", F.encode({"format": FORMAT}))
@@ -267,14 +268,25 @@ class SyncEngine:
 
     # -- 他の端末のファイル ------------------------------------------------------
 
-    def _refresh_remote(self, listing, report: SyncReport) -> dict:
-        """変わった JSON だけを読み直し、解析済みの中身（他の端末の分）を返す。"""
-        known = {r["path"]: r for r in self.state.query("SELECT path, size, mtime FROM remote_files")}
+    def _refresh_remote(self, listing, report: SyncReport, *, devices: bool = False) -> dict:
+        """変わった JSON だけを読み直し、解析済みの中身（他の端末の分）を返す。
+
+        devices なら端末の情報（devices/）だけを、そうでなければそれ以外を読み直す（返す中身は、記録のすべて）。
+        """
+
+        def mine(key: tuple[str, str] | None) -> bool:
+            return key is not None and (key[0] == "devices") == devices
+
+        known = {
+            r["path"]: r
+            for r in self.state.query("SELECT path, size, mtime FROM remote_files")
+            if mine(self._classify(r["path"]))
+        }
         now = time.time()
         seen = set()
         for e in listing:
             key = self._classify(e.path)
-            if key is None:
+            if not mine(key):
                 continue
             seen.add(e.path)
             row = known.get(e.path)
@@ -315,6 +327,8 @@ class SyncEngine:
             if data.get("_kind") == "device":
                 remote["devices"].append(data)
                 continue
+            if devices:
+                continue  # 端末の情報だけを返す（形式の版を確かめる前に、ほかの記録を使わない）
             if data.get("device") == self.device.id:
                 continue  # 自分のファイル（とその競合コピー）は sync.sqlite3 の記録が正しい
             self._observe(data)

@@ -194,3 +194,21 @@ def test_files_parsed_by_an_older_version_are_read_again_after_update(devices, p
     reads = len(b.storage.reads)
     b.sync()
     assert path not in b.storage.reads[reads:]
+
+
+def test_newer_format_stops_before_reading_other_files(devices, pdf):
+    a, b = devices("A"), devices("B")
+    a.lib.add(pdf(seed=1))
+    a.sync()
+    b.sync()
+    a.lib.add(pdf(name="second.pdf", seed=2))
+    a.sync()  # B がまだ読んでいない論文のファイル
+    future = b.storage.root / "devices" / f"{'f' * 32}.json"
+    future.write_text(json.dumps({"kind": "device", "device": "f" * 32, "format": 999}), encoding="utf-8")
+
+    reads = len(b.storage.reads)
+    before = b.engine.state.query("SELECT path, data FROM remote_files WHERE path NOT LIKE 'devices/%' ORDER BY path")
+    assert b.sync().read_only is True
+    assert all(p.startswith("devices/") for p in b.storage.reads[reads:])  # 端末の情報のほかは読まない
+    after = b.engine.state.query("SELECT path, data FROM remote_files WHERE path NOT LIKE 'devices/%' ORDER BY path")
+    assert [tuple(r) for r in after] == [tuple(r) for r in before]  # 解析結果も記録しない

@@ -262,13 +262,19 @@ _CODE_PROSE_WORDS = frozenset(
 def _looks_like_code(texts: list[str]) -> bool:
     """コードらしい書き方（"f(" "a_b" "{" 行末の ";" "==" "->" "x["）が 2 つ以上あり、英語の文ではないもの。
 
-    "The study compares std::vector with std::deque under …" のように、識別子を含む英語の文（機能語が 3 つ以上）は
-    コードとしない。
+    "The study compares std::vector with std::deque under …" のように、識別子を含む英語の文（機能語が 2 つ以上、
+    または文の終わりで終わり、識別子でない語が 3 つ以上）はコードとしない。迷えば文とする。
     """
     if sum(len(_CODE_TOKEN.findall(t)) for t in texts) < 2:
         return False
-    words = re.findall(r"[A-Za-z]+", " ".join(texts))
-    return sum(w.lower() in _CODE_PROSE_WORDS for w in words) < 3
+    text = " ".join(texts)
+    words = re.findall(r"[A-Za-z]+", text)
+    if sum(w.lower() in _CODE_PROSE_WORDS for w in words) >= 2:
+        return False
+    # 文の終わり（"." "?" "!"）で終わり、識別子でない語（英字だけの 3 文字以上）が 3 つ以上あれば、
+    # 図の説明などの文（"Figure 2. Comparing std::vector and std::deque allocation costs."）
+    plain = [w for w in text.split() if re.fullmatch(r"[A-Za-z][a-z]{2,}[.,;:]?", w)]
+    return not (text.rstrip().endswith((".", "?", "!")) and len(plain) >= 3)
 
 
 def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:

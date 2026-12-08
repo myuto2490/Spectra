@@ -449,6 +449,8 @@ def test_equations_written_in_words_keep_a_unicode_math_font_math():
         (["int main() {", "  return 0;"], True),
         (["The study compares std::vector with std::deque under a steady workload."], False),
         (["for (int i = 0; i < n; i++) {", "    total += values[i];", "}"], True),
+        (["Figure 2. Comparing std::vector and std::deque allocation costs."], False),
+        (["self.cache.update(key, value)", "return self.cache.get(key)"], True),
     ],
 )
 def test_code_like_writing(texts, code):

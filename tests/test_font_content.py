@@ -222,7 +222,8 @@ def test_operators_in_an_unknown_font_are_protected_in_the_paragraph():
     analysis = analyze_document(doc)
     d = _find(analysis, "the ratio of flux 0")
     assert d.translate
-    source = next(s.source for s in analysis.segments if "the ratio of flux 0" in s.source)
+    # 関係の記号の前の数（"0 <"）は式の項として記号とまとめる
+    source = next(s.source for s in analysis.segments if "the ratio of flux" in s.source)
     assert "&lt;" not in source and "=" not in source.replace('id="', "")
     assert "<x id=" in source
 

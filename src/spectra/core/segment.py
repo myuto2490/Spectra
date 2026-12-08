@@ -200,7 +200,115 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         while j >= 0 and not pieces[j].protected and _italic_word(pieces[j]):
             pieces[j].protected = True
             j -= 1
+    return _extend_formulas(pieces)
+
+
+# 式の中で、隣の項とつながる記号（関係・演算・矢印）
+_JOINING = set("=<>≤≥≠≈∼~≃≅≡∝→←↔⇒⇐⇔↦+−-×·÷/±∓")
+_NUMBER = r"[−-]?\d+(?:\.\d+)?"
+_HEAD_NUMBER = re.compile(rf"^(\s*{_NUMBER})(?![A-Za-z0-9]|\.\d)")
+_TAIL_NUMBER = re.compile(rf"(?:^|(?<=[\s(]))({_NUMBER}\s*)$")
+# 式の中の関数名（"−1/ ln g" の "ln"）。英単語と紛れない、数式でしか使わない名前だけ
+_FUNCTIONS = frozenset(
+    {"ln", "log", "exp", "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh"}
+    | {"arcsin", "arccos", "arctan", "det", "tr", "arg", "sgn", "dist", "diam"}
+)
+_FUNCTION_TAIL = re.compile(r"(?:^|[^A-Za-z])(?:" + "|".join(sorted(_FUNCTIONS)) + r")$")
+
+
+def _neighbor(pieces: list[_Piece], i: int, step: int) -> tuple[_Piece | None, bool]:
+    """i から step の向きで、空白だけでない最初の要素と、間に空白があったか。"""
+    j = i + step
+    spaced = False
+    while 0 <= j < len(pieces) and not pieces[j].text.strip():
+        spaced = True
+        j += step
+    if not 0 <= j < len(pieces):
+        return None, spaced
+    return pieces[j], spaced
+
+
+def _joins(formula: _Piece, piece: _Piece, spaced: bool, side: str) -> bool:
+    """保護した式 formula が、隣の要素 piece の側（side: "right" なら piece は式の右）で項を求めているか。
+
+    式の端が関係・演算の記号（"ωl →" の "→"）か関数名（"−1/ ln" の "ln"）なら、空白をはさんでも次の項につながる。
+    空白をはさまずに直に接する要素（"−0." と "75"、"n" と "λ/2π"）は、同じ式の続き。
+    """
+    if not formula.protected or _CITATION.fullmatch(formula.text.strip()):
+        return False
+    text = formula.text.strip()
+    edge = text[-1:] if side == "right" else text[:1]
+    if edge in _JOINING or (side == "right" and _FUNCTION_TAIL.search(text)):
+        return True
+    # 空白をはさまずに直に接する要素（"n" と "λ/2π"、"−0." と "75"）は、同じ式の続き
+    return not spaced
+
+
+def _split_piece(p: _Piece, start: int, end: int) -> list[_Piece]:
+    """p の text[start:end] を保護した要素にし、前後を通常の要素に分ける（どれも部分文字列なので exact=False）。"""
+    parts = [(p.text[:start], False), (p.text[start:end], True), (p.text[end:], False)]
+    return [_Piece(p.span, t, prot, p.baseline, exact=False) for t, prot in parts if t]
+
+
+def _extend_formulas(pieces: list[_Piece]) -> list[_Piece]:
+    """保護した式に、つながる項（数・斜体の 1 文字の変数）を取り込み、式が数の途中や項の手前で切れないようにする。
+
+    "g = −0.75" が "=−0." と "75" に、"ωl → 0 as l → ∞" が "ωl →" と "→∞" に分かれると、訳文で項が式から離れ、
+    語順が崩れる。取り込むのは、式につながる数・斜体の 1 文字の変数・関数名（"ln" "dist"）と、式の中で開いた
+    括弧を閉じる ")" だけ（英単語は取り込まない）。
+    """
+    changed = True
+    while changed:
+        changed = False
+        for i, p in enumerate(pieces):
+            if p.protected or not p.text.strip():
+                continue
+            left, left_spaced = _neighbor(pieces, i, -1)
+            right, right_spaced = _neighbor(pieces, i, 1)
+            from_left = left is not None and _joins(left, p, left_spaced, "right")
+            from_right = right is not None and _joins(right, p, right_spaced, "left")
+            if not (from_left or from_right):
+                continue
+            if (_italic_word(p) and len(p.text.strip()) == 1) or (p.exact and p.text.strip().lstrip("(") in _FUNCTIONS):
+                p.protected = True
+                changed = True
+                break
+            if from_left and p.text.lstrip().startswith(")") and _unclosed(_formula_before(pieces, i)):
+                start = len(p.text) - len(p.text.lstrip())
+                if p.text.strip() == ")":
+                    p.protected = True
+                else:
+                    pieces[i : i + 1] = _split_piece(p, 0, start + 1)
+                changed = True
+                break
+            head = _HEAD_NUMBER.match(p.text) if from_left else None
+            tail = _TAIL_NUMBER.search(p.text) if from_right else None
+            whole_head = head is not None and head.end() == len(p.text.rstrip())
+            whole_tail = tail is not None and tail.start(1) == len(p.text) - len(p.text.lstrip())
+            if whole_head or whole_tail:
+                p.protected = True  # 要素全体が数
+            elif head:
+                pieces[i : i + 1] = _split_piece(p, 0, head.end())
+            elif tail:
+                pieces[i : i + 1] = _split_piece(p, tail.start(1), len(p.text))
+            else:
+                continue
+            changed = True
+            break
     return pieces
+
+
+def _formula_before(pieces: list[_Piece], i: int) -> str:
+    """i の直前に続く、保護した要素（と間の空白）をつないだ文字列。"""
+    j = i
+    while j > 0 and (pieces[j - 1].protected or not pieces[j - 1].text.strip()):
+        j -= 1
+    return "".join(p.text for p in pieces[j:i])
+
+
+def _unclosed(text: str) -> bool:
+    """式の中で開いたまま閉じていない括弧があるか（"(< 1" の後の ")" を式に戻すため）。"""
+    return text.count("(") > text.count(")")
 
 
 def _italic_word(p: _Piece) -> bool:
@@ -356,6 +464,18 @@ def _continues(prev: _Unit, nxt: _Unit) -> bool:
     # 同じ段で下に続く場合は間に数式などがあるため、結合すると訳文の位置が入れ替わる恐れがある
     p_rect, n_rect = prev.region.rect, nxt.region.rect
     if prev.region.page == nxt.region.page and n_rect[1] >= p_rect[3] - 1:
+        return False
+    # 添字や分数で高くなった行のため、すぐ下の段落と上下が少し重なることがある。同じ段のすぐ下で、前の段落の
+    # 最終行が右端まで届かずに終わっている（段落が終わっている）なら、段の切り替わりではない
+    size = prev.region.style.size
+    width = min(p_rect[2] - p_rect[0], n_rect[2] - n_rect[0])
+    same_column = min(p_rect[2], n_rect[2]) - max(p_rect[0], n_rect[0]) > width * 0.5
+    p_lines, n_lines = prev.decision.block.lines, nxt.decision.block.lines
+    # 前の段落の最終行が右端より手前で終わり、次の段落がその下の行から始まる（同じ行の右に続くのではない）
+    ended = bool(p_lines and n_lines) and p_lines[-1].bbox[2] < p_rect[2] - size * 2
+    ended = ended and n_lines[0].baseline > p_lines[-1].baseline + size * 0.5
+    ended = ended and n_lines[0].bbox[0] < p_lines[-1].bbox[2]
+    if prev.region.page == nxt.region.page and same_column and ended and n_rect[1] >= p_rect[3] - size * 1.5:
         return False
     if nxt.region.page - prev.region.page > 1:
         return False

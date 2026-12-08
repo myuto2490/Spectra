@@ -9,7 +9,7 @@ import statistics
 
 import pymupdf
 
-from .fonts import is_math_font
+from .fonts import base_name, is_math_font
 from .models import Line, Rect, Span, TextBlock, overlap_ratio, rect_area, rect_union
 
 log = logging.getLogger(__name__)
@@ -290,6 +290,14 @@ def _merge_visual_lines(lines: list[Line]) -> list[Line]:
             if side_by_side and _vertically_aligned(ln.bbox, cand.bbox):
                 target = cand
                 break
+        if target is not None:
+            near, rest = _split_off_next_line(ln, target)
+            if rest:
+                # 次の行の文字（行頭の "r²" など）が、上の行の添字と 1 行にまとめられている：次の行として残す
+                merged.append(Line(spans=rest, bbox=_spans_bbox(rest), direction=ln.direction))
+                if not near:
+                    continue
+                ln = Line(spans=near, bbox=_spans_bbox(near), direction=ln.direction)
         if target is None:
             merged.append(Line(spans=list(ln.spans), bbox=ln.bbox, direction=ln.direction))
         else:
@@ -300,6 +308,46 @@ def _merge_visual_lines(lines: list[Line]) -> list[Line]:
         ln.spans.sort(key=lambda s: s.bbox[0])
     merged.sort(key=lambda ln: (round(ln.bbox[1], 1), ln.bbox[0]))
     return merged
+
+
+def _spans_bbox(spans: list[Span]) -> Rect:
+    bbox = spans[0].bbox
+    for sp in spans[1:]:
+        bbox = rect_union(bbox, sp.bbox)
+    return bbox
+
+
+def _split_off_next_line(ln: Line, target: Line) -> tuple[list[Span], list[Span]]:
+    """ln を target と同じ行にまとめる前に、ln のうち次の行の文字（1 字より下の、行頭にある本文の大きさの文字）を分ける。
+
+    PDF によっては、ある行の下付きの添字と、次の行の行頭の文字（"t_k → T" の "k" と、次の行の "r²"）が、
+    1 つの行として返される。そのまままとめると、次の行の文字が上の行に入り、語順が崩れる。
+    返り値: (target にまとめる文字, 別の行として残す文字)。添字などの小さな文字は、近いほうのベースラインに付ける。
+    """
+    size = _line_size(target)
+    words = any(not is_math_font(sp.font) and re.search(r"[A-Za-z]{2,}", sp.text) for sp in target.spans)
+    if not words or size < _line_size(ln) * 0.85:
+        return ln.spans, []  # 本文の行（英単語を含む）でなければ、行の基準にしない（数式の部品や分子だけの断片）
+    base = target.baseline
+    # target の字面の下端（記号の高い矩形は含めない）
+    bottom = base + size * 0.3
+    # 本文の大きさで、ベースラインが 1 字より下にあり、target の字面と上下に重ならない文字（数式の大きな括弧の
+    # ように、行の上下にはみ出しているだけの文字は分けない）
+    far = [
+        sp
+        for sp in ln.spans
+        if sp.text.strip()
+        and sp.size >= size * 0.85
+        and sp.origin[1] - base > size
+        and sp.bbox[1] >= bottom
+    ]
+    # 次の行の文字なら、行頭にある（行の途中で下にずれた文字は、分数の分母など同じ行の数式の部品）
+    if not far or min(sp.bbox[0] for sp in far) > target.bbox[0] + size:
+        return ln.spans, []
+    other = statistics.median(sp.origin[1] for sp in far)
+    near = [sp for sp in ln.spans if abs(sp.origin[1] - base) <= abs(sp.origin[1] - other)]
+    rest = [sp for sp in ln.spans if abs(sp.origin[1] - base) > abs(sp.origin[1] - other)]
+    return near, rest
 
 
 def _vertically_aligned(a: Rect, b: Rect) -> bool:
@@ -362,11 +410,27 @@ def _split_block(lines: list[Line]) -> list[list[Line]]:
         bold_change = _all_bold(prev) != _all_bold(ln) and len(parts[-1]) <= 2 and _all_bold(prev)
         large_gap = gap > max(typical_gap * 2.5, size_cur * 0.9)
         not_below = ln.bbox[1] < prev.bbox[1] - 1  # 別段に飛んだ
-        if size_change or bold_change or large_gap or not_below:
+        if size_change or bold_change or large_gap or not_below or _starts_run_in_heading(prev, ln, lines):
             parts.append([ln])
         else:
             parts[-1].append(ln)
     return parts
+
+
+def _starts_run_in_heading(prev: Line, ln: Line, lines: list[Line]) -> bool:
+    """ln が、太字の見出し（"Theorem." "Lemma 2." など）で始まる新しい段落の 1 行目か。
+
+    前の行が右端まで届かずに終わり、ln が字下げされて太字で始まるなら、段落の切れ目。定理や定義が前の段落と
+    1 つのブロックにまとめられると、訳文で見出しが段落の途中に入り、順序が崩れる。
+    """
+    size = _line_size(ln)
+    left = min(x.bbox[0] for x in lines)
+    right = max(x.bbox[2] for x in lines)
+    first = next((sp for sp in ln.spans if sp.text.strip()), None)
+    bold = first is not None and (first.is_bold or base_name(first.font).upper().startswith("CMBX"))
+    if first is None or not bold or not re.match(r"\s*[A-Z]", first.text):
+        return False
+    return prev.bbox[2] < right - size * 2 and size * 0.5 < ln.bbox[0] - left < size * 4
 
 
 SECTION_NAME = re.compile(

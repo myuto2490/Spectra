@@ -467,6 +467,13 @@ def test_equations_written_in_words_keep_a_unicode_math_font_math():
         (["for (int i = 0; i < n; i++) {", "    total += values[i];", "}"], True),
         (["Figure 2. Comparing std::vector and std::deque allocation costs."], False),
         (["self.cache.update(key, value)", "return self.cache.get(key)"], True),
+        # 機能語が 2 つある Python（"from … import … as" "for … in" "with … as"）はコード
+        (["from torch.nn import functional as F", "x = F.relu(self.fc(x))"], True),
+        (["for i in range(n):", "    out[i] = f(x[i])"], True),
+        (["with open(path) as fh:", "    data = json.load(fh)"], True),
+        # 行が "." で終わる Prolog・Erlang は、文の終わりで終わっても、識別子でない語が半分以下ならコード
+        (["ancestor(X, Y) :- parent(X, Z), ancestor(Z, Y)."], True),
+        (["loop(State) -> receive stop -> ok end."], True),
     ],
 )
 def test_code_like_writing(texts, code):

@@ -262,19 +262,22 @@ _CODE_PROSE_WORDS = frozenset(
 def _looks_like_code(texts: list[str]) -> bool:
     """コードらしい書き方（"f(" "a_b" "{" 行末の ";" "==" "->" "x["）が 2 つ以上あり、英語の文ではないもの。
 
-    "The study compares std::vector with std::deque under …" のように、識別子を含む英語の文（機能語が 2 つ以上、
-    または文の終わりで終わり、識別子でない語が 3 つ以上）はコードとしない。迷えば文とする。
+    "The study compares std::vector with std::deque under …" のように、識別子を含む英語の文（機能語が 3 つ以上、
+    または文の終わりで終わり、識別子でない語が 3 つ以上で語の半分を超える）はコードとしない。
+    機能語を 2 つにすると、Python の "from … import … as" "for … in" "with … as" がすぐ文になるので 3 つとする。
     """
     if sum(len(_CODE_TOKEN.findall(t)) for t in texts) < 2:
         return False
     text = " ".join(texts)
     words = re.findall(r"[A-Za-z]+", text)
-    if sum(w.lower() in _CODE_PROSE_WORDS for w in words) >= 2:
+    if sum(w.lower() in _CODE_PROSE_WORDS for w in words) >= 3:
         return False
-    # 文の終わり（"." "?" "!"）で終わり、識別子でない語（英字だけの 3 文字以上）が 3 つ以上あれば、
-    # 図の説明などの文（"Figure 2. Comparing std::vector and std::deque allocation costs."）
-    plain = [w for w in text.split() if re.fullmatch(r"[A-Za-z][a-z]{2,}[.,;:]?", w)]
-    return not (text.rstrip().endswith((".", "?", "!")) and len(plain) >= 3)
+    # 文の終わり（"." "?" "!"）で終わり、識別子でない語（英字だけの 3 文字以上）が 3 つ以上で、空白で区切った語の
+    # 半分を超えれば、図の説明などの文（"Figure 2. Comparing std::vector and std::deque allocation costs."）。
+    # 半分を超えることで、行が "." で終わる Prolog・Erlang（"loop(S) -> receive stop -> ok end."）を文としない
+    tokens = text.split()
+    plain = [w for w in tokens if re.fullmatch(r"[A-Za-z][a-z]{2,}[.,;:]?", w)]
+    return not (text.rstrip().endswith((".", "?", "!")) and len(plain) >= 3 and 2 * len(plain) > len(tokens))
 
 
 def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:

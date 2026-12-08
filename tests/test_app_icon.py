@@ -61,7 +61,8 @@ def test_icon_svgs_are_svg_tiny_without_external_content(app, name):
 @pytest.mark.parametrize(
     ("pixels", "name"),
     [(16, "icon_small.svg"), (32, "icon_small.svg"), (48, "icon_small.svg"), (64, "icon_medium.svg"),
-     (128, "icon_medium.svg"), (192, "icon_medium.svg"), (256, "icon.svg"), (1024, "icon.svg")],
+     (128, "icon_medium.svg"), (192, "icon_medium.svg"), (256, "icon_medium.svg"), (511, "icon_medium.svg"),
+     (512, "icon.svg"), (1024, "icon.svg")],
 )
 def test_icon_name_by_size(pixels, name):
     assert icon_name(pixels) == name

@@ -30,16 +30,14 @@ def placeholder(run_id: int) -> str:
     return f'<x id="{run_id}"/>'
 
 
-_PLACEHOLDER = re.compile(r'<x id="(\d+)"/>')
-
-
 def placeholders_match(source: str, translated: str) -> bool:
     """訳文が、原文の保護要素（数式など）をすべて 1 回ずつ使い、原文に無い id を使っていないか。
 
     翻訳エンジンが要素を落とす・別の要素を 2 回使う（"<x id="15"/>" の代わりに "<x id="10"/>"）と、parse は
     落ちた要素を段落の末尾に補い、2 回目の要素を捨てるので、数式が文の違う位置に置かれる。
+    要素は parse と同じ形（'<x id="1" />'、"<x id='1'/>"、'<x id=1/>'、'<x id="1"></x>'、大文字）で数える。
     """
-    return Counter(_PLACEHOLDER.findall(source)) == Counter(_PLACEHOLDER.findall(translated))
+    return Counter(int(i) for i in _TAG.findall(source)) == Counter(int(i) for i in _TAG.findall(translated))
 
 
 @dataclass(frozen=True)

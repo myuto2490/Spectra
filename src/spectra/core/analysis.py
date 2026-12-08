@@ -96,23 +96,18 @@ def _analyze(
     # 抽出・本文の推定は名前だけで判定し、ブロックの判定からは、文書の中での使われ方による判定も加える
     # 判定の根拠は文書全体から取る（ページの範囲を指定して訳すときも、範囲の外の本文を見て、範囲だけで
     # 解析したときに本文を数式と判定しないようにする）。範囲の外のページは、そのときだけ読む
-    lines = [[(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines]
-    lines += _raw_lines(doc, [p for p in range(doc.page_count) if p not in pages])
+    # 範囲の外のページは一度だけ抽出し、フォントの判定と柱（繰り返す書名）の判定の根拠にする（範囲の外は訳さない）
+    outside = {p: extract_blocks(doc[p]) for p in range(doc.page_count) if p not in pages}
+    lines = [[(s.font, s.text) for s in ln.spans] for bl in (blocks, outside) for b in _flat(bl) for ln in b.lines]
     profile = build_font_profile(lines, body_font, uniform_widths=_uniform_widths_checker(doc, range(doc.page_count)))
     for name, reason in profile.reasons.items():
         log.debug("font %s: %s", name, reason)
     with font_profile(profile):
-        return _classify(doc, options, pages, blocks, body_size, body_font, progress, should_cancel)
+        return _classify(doc, options, pages, blocks, outside, body_size, body_font, progress, should_cancel)
 
 
-def _raw_lines(doc: pymupdf.Document, page_numbers: list[int]) -> list[list[tuple[str, str]]]:
-    """ページの行ごとのスパン（フォント名, 文字列）。解析しないページの、フォントの判定の根拠に使う。"""
-    return [
-        [(s["font"], s["text"]) for s in ln["spans"]]
-        for pno in page_numbers
-        for b in doc[pno].get_text("dict", flags=TEXT_FLAGS)["blocks"]
-        for ln in b.get("lines", ())
-    ]
+def _flat(blocks_by_page: dict[int, list]) -> list:
+    return [b for bl in blocks_by_page.values() for b in bl]
 
 
 def _uniform_widths_checker(doc: pymupdf.Document, pages: range) -> Callable[[str], bool]:
@@ -163,13 +158,14 @@ def _classify(
     options: AnalysisOptions,
     pages: range,
     blocks: dict[int, list],
+    outside: dict[int, list],
     body_size: float,
     body_font: str,
     progress: ProgressFn | None,
     should_cancel: Callable[[], bool] | None,
 ) -> DocumentAnalysis:
     classifier = DocumentClassifier(options, body_size, body_font)
-    classifier.running_headers = find_running_headers(blocks)
+    classifier.running_headers = find_running_headers(blocks, outside)
     analyses: list[PageAnalysis] = []
     for i, pno in enumerate(pages):
         if should_cancel and should_cancel():

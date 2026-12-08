@@ -767,6 +767,22 @@ def test_running_headers_far_from_the_page_edge_are_found_by_repetition():
     assert any(d.translate and "Transfer of Things" in d.block.text for d in first.decisions)
 
 
+@pytest.mark.parametrize(("first", "last"), [(3, 4), (5, 5)])
+def test_running_headers_are_found_from_the_whole_document_when_a_page_range_is_given(first, last):
+    """ページの範囲を指定して訳しても、柱（書名）は範囲の外のページも含めた繰り返しで判定し、訳さない。"""
+    doc = _book_chapter(9)
+    whole = analyze_document(doc)
+    part = analyze_document(doc, AnalysisOptions(first_page=first, last_page=last))
+    assert [pa.page for pa in part.pages] == list(range(first, last + 1))  # 訳すのは範囲のページだけ
+    for pa in part.pages:
+        top = min(pa.decisions, key=lambda d: d.block.bbox[1])
+        assert top.skip == SkipReason.RUNNING_HEADER, pa.page
+        assert all("Primer" not in d.block.text and "Things" not in d.block.text for d in pa.decisions if d.translate)
+        # 文書全体を訳すときと、同じページの判定が同じ
+        same = whole.pages[pa.page]
+        assert [(d.block.text, d.skip) for d in pa.decisions] == [(d.block.text, d.skip) for d in same.decisions]
+
+
 def test_numbered_first_line_repeated_on_every_page_is_not_a_running_header():
     """各ページの先頭が "Problem 1" "Problem 2" … で、普通の行間で段落に続くなら、柱として切り離さずに訳す。"""
     from pdf_factory import BODY, LOREM, write_paragraph

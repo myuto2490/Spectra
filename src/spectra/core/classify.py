@@ -310,7 +310,7 @@ def _subscripts(block: TextBlock) -> set[int]:
             shifted = base is not None and abs(span.origin[1] - base.origin[1]) > base.size * 0.1
             if base is not None and attached and shifted and span.size < base.size * 0.8 and " " not in t and len(t) <= 15:
                 result.add(id(span))
-            elif is_math_font(span.font) or (span.is_italic and _VARIABLE.fullmatch(t)):
+            elif is_named_math_font(span.font) or (span.is_italic and _VARIABLE.fullmatch(t)):
                 base = span
             elif t not in _ACCENTS:  # 変数の上のアクセント（ω˜ の "˜"）は変数の一部なので、添字の判定を続ける
                 base = None
@@ -677,16 +677,16 @@ def _glossary_entry_start(line, size: float) -> bool:
     t = first.text.strip()
     sym, _, rest = t.partition(" ")
     # 英語の 1 文字の語（"A small …" "a depth …" "I …"）は、数式フォントか斜体でなければ記号ではない
-    english_word = sym in ("A", "a", "I") and not (is_math_font(first.font) or first.is_italic)
+    english_word = sym in ("A", "a", "I") and not (is_named_math_font(first.font) or first.is_italic)
     if rest:  # 記号と説明が 1 つのスパン（"h Planck’s constant"）
         return len(sym) == 1 and sym.isalpha() and rest[:1].isalpha() and not english_word
-    if english_word or t[:1] in "•·∙◦▪–—-*∗" or not (is_math_font(first.font) or (len(t) == 1 and t.isalpha())):
+    if english_word or t[:1] in "•·∙◦▪–—-*∗" or not (is_named_math_font(first.font) or (len(t) == 1 and t.isalpha())):
         return False
     for a, b in zip(spans, spans[1:]):
         if b.bbox[0] - a.bbox[2] >= size * 0.4:
             return b.text.strip()[:1].isalpha()
         # 記号に続く添字（小さい文字）か数式フォントの記号だけを、記号の一部とする
-        if not (is_math_font(b.font) or b.size < first.size * 0.85):
+        if not (is_named_math_font(b.font) or b.size < first.size * 0.85):
             return False
     return False
 

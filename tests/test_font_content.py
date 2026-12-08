@@ -209,3 +209,17 @@ def test_operators_in_an_unknown_font_are_protected_in_the_paragraph():
     source = next(s.source for s in analysis.segments if "the ratio of flux 0" in s.source)
     assert "&lt;" not in source and "=" not in source.replace('id="', "")
     assert "<x id=" in source
+
+
+def test_math_by_content_does_not_start_glossary_entries_or_subscripts():
+    """中身から数式としたフォントの記号（"→" の箇条書き）は、記号表の項目の先頭や添字の基準にしない。"""
+    from spectra.core.classify import _glossary_entry_start, _subscripts
+    from spectra.core.fonts import font_profile
+
+    profile = _profile(_prose() + [("Qzqarrow", c) for c in ["→", "⇒", "→", "→", "⇒", "→"]])
+    assert profile.math == {"Qzqarrow"}
+    entry = _line(_span("→", "Qzqarrow", 10.0, 50, 60, 100), _span(" the first item of the list", "Times-Roman", 10.0, 62, 200, 100))
+    sub = _block(_line(_span("→", "Qzqarrow", 10.0, 50, 60, 100), _span("in", "Times-Roman", 6.0, 60, 66, 103)))
+    with font_profile(profile):
+        assert not _glossary_entry_start(entry, 10.0)
+        assert not _subscripts(sub)

@@ -20,7 +20,16 @@ from .extract import (
     find_table_rects,
     read_drawings,
 )
-from .fonts import base_name, is_math_font, is_math_span, is_mono_font, math_char_ratio
+from .fonts import (
+    base_name,
+    is_math_font,
+    is_math_span,
+    is_mono_font,
+    is_named_math_font,
+    is_named_mono_font,
+    is_symbol_run,
+    math_char_ratio,
+)
 from .models import (
     BlockDecision,
     BlockKind,
@@ -174,7 +183,7 @@ class BlockStats:
     """判定に使うブロックの統計量。"""
 
     __slots__ = (
-        "chars", "math_chars", "mono_chars", "letters", "digits", "cjk",
+        "chars", "math_chars", "mono_chars", "code_chars", "letters", "digits", "cjk",
         "words", "size", "all_bold", "rotated", "text", "has_math", "italic_only",
     )
 
@@ -183,24 +192,35 @@ class BlockStats:
         self.letters = self.digits = self.cjk = 0
         size_weight: dict[float, int] = defaultdict(int)
         plain_parts: list[str] = []
+        ordered: list[tuple[str, bool | None]] = []  # 数式でないスパンの (文字列, 等幅か)。元の順に。None は送り幅で等幅
+        width_mono = 0  # 送り幅だけで等幅としたフォントの文字数
         bold_chars = 0
-        has_math = self.has_math = any(is_math_font(s.font) for s in block.spans)
+        has_math = self.has_math = any(is_named_math_font(s.font) for s in block.spans)
         upright = 0  # 立体（斜体でない）の英字の数
         main_size = _main_size(block) if has_math else 0.0
         subscripts = _subscripts(block)
+        line_starts = {id(ln.spans[0]) for ln in block.lines[1:] if ln.spans}
         for span in block.spans:
             t = span.text.strip()
             n = len(t)
             if not n:
                 continue
             self.chars += n
-            if id(span) in subscripts or is_math_font(span.font) or (
+            if id(span) in subscripts or is_math_font(span.font) or is_symbol_run(span.text) or (
                 has_math and (is_math_span(span.font, span.text, body_font) or _variable_like(span, main_size))
             ):
                 self.math_chars += n
                 continue
-            if is_mono_font(span.font):
+            if id(span) in line_starts and ordered:
+                ordered.append(("\n", False))  # URL は行の境目で切る（次の行のコードまで URL にしない）
+            if is_named_mono_font(span.font):
                 self.mono_chars += n
+                ordered.append((span.text, True))
+            elif is_mono_font(span.font):
+                width_mono += n
+                ordered.append((span.text, None))
+            else:
+                ordered.append((span.text, False))
             if span.is_bold:
                 bold_chars += n
             if not span.is_italic:
@@ -215,11 +235,73 @@ class BlockStats:
         self.letters = sum(c.isascii() and c.isalpha() for c in no_links)
         self.digits = sum(c.isdigit() for c in no_links)
         self.cjk = len(_CJK.findall(plain))
+        # 送り幅だけで等幅としたフォント（名前は不明）は、その文字がコードらしいときだけ等幅として数える。
+        # 送り幅が揃っていても英語の文章（作りの雑な PDF の /Widths、等幅の書体で組んだ要旨・見出し）は訳す
+        width_mono_is_code = bool(width_mono) and _looks_like_code([t for t, m in ordered if m is None])
+        if width_mono_is_code:
+            self.mono_chars += width_mono
+        resolved = [(t, width_mono_is_code if m is None else m) for t, m in ordered]
+        self.code_chars = _code_chars(resolved, self.mono_chars)
         self.size = max(size_weight, key=size_weight.get) if size_weight else block.spans[0].size
         non_math = self.chars - self.math_chars
         self.all_bold = non_math > 0 and bold_chars >= non_math * 0.9
         self.rotated = any(abs(ln.direction[1]) > 1e-3 or ln.direction[0] < 0 for ln in block.lines)
         self.italic_only = self.letters > 0 and upright == 0
+
+
+# 英語の文にも出る書き方は除く: 文の中の ";"（行末の ";" だけ数える）、引用の "Smith(2020)"（"(" の後が数字）
+_CODE_TOKEN = re.compile(r"\w\((?!\d)|\w_\w|[{}]|;\s*$|[=!<>]=|->|::|\w\[")
+
+
+# 英語の文の機能語（コードらしさの判定で、識別子を含む英語の文を見分ける）
+_CODE_PROSE_WORDS = frozenset(
+    "the a an of with under and or to in on for from by is are was were that this these which as at into".split()  # noqa: SIM905
+)
+
+
+def _looks_like_code(texts: list[str]) -> bool:
+    """コードらしい書き方（"f(" "a_b" "{" 行末の ";" "==" "->" "x["）が 2 つ以上あり、英語の文ではないもの。
+
+    "The study compares std::vector with std::deque under …" のように、識別子を含む英語の文（機能語が 3 つ以上、
+    または文の終わりで終わり、識別子でない語が 3 つ以上で語の半分を超える）はコードとしない。
+    機能語を 2 つにすると、Python の "from … import … as" "for … in" "with … as" がすぐ文になるので 3 つとする。
+    """
+    if sum(len(_CODE_TOKEN.findall(t)) for t in texts) < 2:
+        return False
+    text = " ".join(texts)
+    words = re.findall(r"[A-Za-z]+", text)
+    if sum(w.lower() in _CODE_PROSE_WORDS for w in words) >= 3:
+        return False
+    # 文の終わり（"." "?" "!"）で終わり、識別子でない語（英字だけの 3 文字以上）が 3 つ以上で、空白で区切った語の
+    # 半分を超えれば、図の説明などの文（"Figure 2. Comparing std::vector and std::deque allocation costs."）。
+    # 半分を超えることで、行が "." で終わる Prolog・Erlang（"loop(S) -> receive stop -> ok end."）を文としない
+    tokens = text.split()
+    plain = [w for w in tokens if re.fullmatch(r"[A-Za-z][a-z]{2,}[.,;:]?", w)]
+    return not (text.rstrip().endswith((".", "?", "!")) and len(plain) >= 3 and 2 * len(plain) > len(tokens))
+
+
+def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:
+    """コードとして数える等幅の文字数。
+
+    等幅で組んだメールアドレス・URL（"Corresponding author: name@example.org"）は、等幅でない文章（英単語 2 つ以上）が
+    横にあればコードではない。URL だけの脚注（"8 http://…"）は、これまでどおりコードとして残す。
+    URL は複数のスパンに分かれることがあるので、スパンを元の順に（行の境目には改行を入れて）つないで探し、見つかったリンクの範囲にある
+    等幅の文字だけを引く（等幅でない文言の空白で URL は切れるので、その先のコードまでは引かない）
+    """
+    if not mono_chars:
+        return 0
+    prose = " ".join(t for t, mono in ordered if not mono)
+    if len(_WORD.findall(_URL_OR_MAIL.sub(" ", prose))) < 2:
+        return mono_chars
+    text = "".join(t for t, _ in ordered)
+    is_mono = [mono for t, mono in ordered for _ in t]
+    links = sum(
+        1
+        for m in _URL_OR_MAIL.finditer(text)
+        for i in range(m.start(), m.end())
+        if is_mono[i] and not text[i].isspace()
+    )
+    return max(0, mono_chars - links)
 
 
 def _main_size(block: TextBlock) -> float:
@@ -275,7 +357,7 @@ def _subscripts(block: TextBlock) -> set[int]:
             shifted = base is not None and abs(span.origin[1] - base.origin[1]) > base.size * 0.1
             if base is not None and attached and shifted and span.size < base.size * 0.8 and " " not in t and len(t) <= 15:
                 result.add(id(span))
-            elif is_math_font(span.font) or (span.is_italic and _VARIABLE.fullmatch(t)):
+            elif is_named_math_font(span.font) or (span.is_italic and _VARIABLE.fullmatch(t)):
                 base = span
             elif t not in _ACCENTS:  # 変数の上のアクセント（ω˜ の "˜"）は変数の一部なので、添字の判定を続ける
                 base = None
@@ -642,16 +724,16 @@ def _glossary_entry_start(line, size: float) -> bool:
     t = first.text.strip()
     sym, _, rest = t.partition(" ")
     # 英語の 1 文字の語（"A small …" "a depth …" "I …"）は、数式フォントか斜体でなければ記号ではない
-    english_word = sym in ("A", "a", "I") and not (is_math_font(first.font) or first.is_italic)
+    english_word = sym in ("A", "a", "I") and not (is_named_math_font(first.font) or first.is_italic)
     if rest:  # 記号と説明が 1 つのスパン（"h Planck’s constant"）
         return len(sym) == 1 and sym.isalpha() and rest[:1].isalpha() and not english_word
-    if english_word or t[:1] in "•·∙◦▪–—-*∗" or not (is_math_font(first.font) or (len(t) == 1 and t.isalpha())):
+    if english_word or t[:1] in "•·∙◦▪–—-*∗" or not (is_named_math_font(first.font) or (len(t) == 1 and t.isalpha())):
         return False
     for a, b in zip(spans, spans[1:]):
         if b.bbox[0] - a.bbox[2] >= size * 0.4:
             return b.text.strip()[:1].isalpha()
         # 記号に続く添字（小さい文字）か数式フォントの記号だけを、記号の一部とする
-        if not (is_math_font(b.font) or b.size < first.size * 0.85):
+        if not (is_named_math_font(b.font) or b.size < first.size * 0.85):
             return False
     return False
 
@@ -945,7 +1027,7 @@ class DocumentClassifier:
             return SkipReason.ALREADY_JAPANESE
         if st.words == 0:
             return SkipReason.NO_WORDS
-        if st.chars and st.mono_chars / st.chars > 0.5:
+        if st.chars and st.code_chars / st.chars > 0.5:
             return SkipReason.CODE
         if _PSEUDOCODE.match(st.text):
             return SkipReason.CODE

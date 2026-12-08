@@ -78,3 +78,60 @@ def test_symbol_font_decoding():
     assert decode_symbol_font("ABCDEF+SymbolMT", "W") == "Ω"
     assert decode_symbol_font("CMMI10", "a") == "a"
     assert decode_symbol_font("Symbol", "∑") == "∑"
+
+
+@pytest.mark.parametrize(
+    "name", ["RMTMI", "ABCDEF+RMTMIB", "RBLMI", "BLEX", "BLEX10", "TeX-matha10", "TeX-mathb9", "MarVoSym"]
+)
+def test_more_math_and_symbol_fonts_by_name(name):
+    """MathTime（RMTMI・RBLMI・BLEX）、mathabx（TeX-matha・TeX-mathb）、絵記号の MarVoSym。"""
+    assert is_math_font(name)
+
+
+@pytest.mark.parametrize("name", ["BLEXSans", "rtxi", "rtxb", "rtxsc", "RMTMediumText"])
+def test_names_near_the_new_math_fonts_are_text(name):
+    """txfonts の本文の斜体・太字・スモールキャップ（rtxi・rtxb・rtxsc）は本文を組む。"""
+    assert not is_math_font(name)
+
+
+@pytest.mark.parametrize("name", ["NimbusMonL-Regu", "ABCDEF+NimbusMonL-Bold", "t1xtt", "t1xbtt"])
+def test_more_mono_fonts_by_name(name):
+    assert is_mono_font(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["Symbol", "ABCDEF+Symbol", "SymbolMT", "Symbol-Bold", "Symbol,Italic", "SymbolPS", "Symbol1", "SYMBOL"]
+)
+def test_adobe_symbol_fonts_stay_math(name):
+    assert is_math_font(name)
+    assert decode_symbol_font(name, "a") == "α"
+
+
+@pytest.mark.parametrize("name", ["SymbolicPressText", "Symbology-Regular", "ABCDEF+SymbolicSans"])
+def test_names_that_only_start_with_symbol_are_text(name):
+    """"Symbolic…" のように小文字が続く名前は Adobe の Symbol ではない（英字をギリシャ文字に変えない）。"""
+    assert not is_math_font(name)
+    assert decode_symbol_font(name, "alpha") == "alpha"
+
+
+@pytest.mark.parametrize("name", ["NimbusMonetaSerif", "NimbusMonarch-Regular"])
+def test_names_that_only_start_like_nimbus_mono_are_not_mono(name):
+    assert not is_mono_font(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["RMTMillerText", "RBLMIght", "BLEXSans", "Blex", "TeX-mathalpha", "MarVoSymbols", "rmtmi"]
+)
+def test_names_that_only_share_a_prefix_with_new_math_fonts_are_text(name):
+    """名前を足した数式フォントと前の部分だけが同じ名前（"RMTMillerText"）は、本文用の別のフォント。"""
+    assert not is_math_font(name)
+
+
+@pytest.mark.parametrize("name", ["T1XTTutorialSerif", "t1xttutorial", "NimbusMonetaSerif"])
+def test_names_that_only_share_a_prefix_with_new_mono_fonts_are_not_mono(name):
+    assert not is_mono_font(name)
+
+
+@pytest.mark.parametrize("name", ["T1XTT", "t1xtt", "NimbusMonL-Regu", "NimbusMonoPS-Regular"])
+def test_new_mono_font_names_still_match(name):
+    assert is_mono_font(name)

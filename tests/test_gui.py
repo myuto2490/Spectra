@@ -174,6 +174,8 @@ def test_export_dialog_formats():
     d = ExportDialog(OutputMode.SIDE_BY_SIDE, 12)
     assert not d.grab().isNull()  # カードの描画で例外が出ないこと
     assert d.selected() == OutputMode.SIDE_BY_SIDE
+    # ダイアログのボタンは「…」を付けない（メニュー項目の「PDF出力…」は、このダイアログを開く操作なので別）
+    assert d.ok.text() == "PDF出力"
     d.cards[OutputMode.INTERLEAVE].click()
     assert d.selected() == OutputMode.INTERLEAVE and "24 ページ" in d.summary.text()
     assert output_pages(OutputMode.TRANSLATED, 12) == 12

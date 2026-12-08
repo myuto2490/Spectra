@@ -9,8 +9,16 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QGuiApplication, QPainter, QTextLayout, QTextOption
+from PySide6.QtCore import QEvent, QMargins, QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFontMetrics,
+    QGuiApplication,
+    QPainter,
+    QPen,
+    QTextLayout,
+    QTextOption,
+)
 from PySide6.QtWidgets import (
     QAbstractButton,
     QButtonGroup,
@@ -40,6 +48,8 @@ _LIGHT = {"yellow": "#FFE066", "green": "#8FD694", "blue": "#8CC8FF", "pink": "#
 _DARK = {"yellow": "#B89B1E", "green": "#3F9B4A", "blue": "#3B84C9", "pink": "#C0587F", "purple": "#8A63C9"}
 
 SAVE_DELAY_MS = 1000
+PANEL_WIDTH = 300
+SHADOW = 12  # パネルの外側の影の幅（窓はこの分だけパネルより大きい）
 UNDO_MS = 5000
 
 
@@ -135,9 +145,7 @@ class ColorSwatch(QAbstractButton):
         self.setToolTip(COLOR_LABELS.get(color, color))
         self.setAccessibleName(f"{COLOR_LABELS.get(color, color)}色")
 
-    def paintEvent(self, _event) -> None:
-        from PySide6.QtGui import QColor, QPainter, QPen
-
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt の名前
         t = theme.current()
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -178,19 +186,16 @@ class AnnotationPopover(QFrame):
         # （とくに macOS）。キーボードの入力を受け取れる通常の小窓にして、外のクリックと Esc は自分で閉じる
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
         self.setObjectName("AnnotationPopover")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)  # 角を丸く描く（窓の四角が見えないように）
-        self.setFixedWidth(300)
-        t = theme.current()
-        self.setStyleSheet(
-            f"#AnnotationPopover {{ background: {t.surface}; border: 1px solid {t.separator}; border-radius: {theme.RADIUS_CARD}px; }}"
-        )
+        # 窓は透かし（角丸の外と影を透かす）、パネルは paintEvent で不透明に描く。WA_TranslucentBackground の窓では
+        # スタイルシートの background が描かれず、パネルの地まで透けて、後ろの論文の文字が重なって見えていた
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedWidth(PANEL_WIDTH + 2 * SHADOW)
         self.library = library
         self.annotation = annotation
         self._dirty = False
         self._loading = False
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setContentsMargins(14 + SHADOW, 12 + SHADOW, 14 + SHADOW, 12 + SHADOW)
         lay.setSpacing(8)
 
         head = QHBoxLayout()
@@ -271,9 +276,31 @@ class AnnotationPopover(QFrame):
             self._loading = False
         self._dirty = False
 
+    def panel_rect(self) -> QRectF:
+        """影を除いた、パネルの範囲（この窓の座標）。"""
+        return QRectF(self.rect().marginsRemoved(QMargins(SHADOW, SHADOW, SHADOW, SHADOW)))
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 - Qt の名前
+        t = theme.current()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        panel = self.panel_rect()
+        radius = theme.RADIUS_CARD
+        # 影: 少しずつ広げた角丸を、黒の薄い色で重ねる（下へ少しずらす）
+        p.setPen(Qt.PenStyle.NoPen)
+        steps = SHADOW - 2
+        for i in range(steps, 0, -1):
+            shade = QColor(0, 0, 0)
+            shade.setAlphaF((0.05 if t.dark else 0.02) * (1 - i / (steps + 1)))
+            p.setBrush(shade)
+            p.drawRoundedRect(panel.adjusted(-i, -i + 3, i, i + 3), radius + i, radius + i)
+        p.setBrush(QColor(t.surface))
+        p.setPen(QPen(QColor(t.separator), 1))
+        p.drawRoundedRect(panel.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
+
     def popup_at(self, global_pos: QPoint) -> None:
         self.adjustSize()
-        self.move(global_pos)
+        self.move(global_pos - QPoint(SHADOW, SHADOW))  # パネルの左上を global_pos に合わせる
         self.show()
         self.raise_()
         self.activateWindow()
@@ -293,7 +320,7 @@ class AnnotationPopover(QFrame):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.MouseButtonPress and self.isVisible() and not self.composing:
             gp = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else None
-            if gp is not None and not self.frameGeometry().contains(gp):
+            if gp is not None and not self.geometry().marginsRemoved(QMargins(SHADOW, SHADOW, SHADOW, SHADOW)).contains(gp):
                 self.close()  # 外のクリック。クリックそのものは、下の欄にそのまま届ける
         return False
 

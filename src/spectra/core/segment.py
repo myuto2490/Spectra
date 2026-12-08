@@ -7,7 +7,15 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, replace
 
-from .fonts import base_name, decode_symbol_font, is_math_font, is_math_span, is_sans_font
+from .fonts import (
+    base_name,
+    decode_symbol_font,
+    is_math_font,
+    is_math_span,
+    is_named_math_font,
+    is_sans_font,
+    is_symbol_run,
+)
 from .markup import BOLD_CLOSE, BOLD_OPEN, escape, placeholder, to_plain
 from .models import (
     LINE_ART_FONT,
@@ -145,7 +153,7 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         prev = span
         raised = abs(span.origin[1] - baseline) > base_size * 0.15
         small = span.size < base_size * 0.8
-        math = span.font == LINE_ART_FONT or is_math_font(span.font) or (
+        math = span.font == LINE_ART_FONT or is_math_font(span.font) or is_symbol_run(span.text) or (
             is_math_span(span.font, span.text, body_font) and (has_math or len(span.text.strip()) <= 4)
         )
         if math or (raised and small):
@@ -240,7 +248,7 @@ def build_unit(decision: BlockDecision, page_width: float, body_font: str = "") 
     style = block_style(block, decision.kind, page_width)
     runs: dict[int, InlineRun] = {}
     markup = ""
-    has_math = any(is_math_font(s.font) for s in block.spans)
+    has_math = any(is_named_math_font(s.font) for s in block.spans)
     pending: list[_Piece] = []
 
     def flush() -> str:

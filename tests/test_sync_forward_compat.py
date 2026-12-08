@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -268,3 +269,28 @@ def test_cached_file_of_a_newer_v_is_not_used_after_a_downgrade(devices, pdf, mo
             b.sync()
     b.sync()
     assert b.lib.find_by_sha(paper.sha256).metadata.title == "Old Title"
+
+
+@pytest.mark.parametrize("change", ["retranslate", "remove"])
+def test_unknown_keys_in_own_translation_record_survive_a_new_or_removed_translation(devices, pdf, change):
+    from spectra.library import Translation
+
+    a = devices("A")
+    paper = a.lib.add(pdf(seed=1))[0]
+    translated = pdf(name="translated.pdf", seed=2).read_bytes()
+    info = Translation(paper.id, "dummy", "default", 0, None, {}, 1, 0, 15, 1700000000)
+    a.lib.save_translation(paper.id, translated, info)
+    a.sync()
+    with a.engine.state.tx() as db:
+        own = json.loads(db.execute("SELECT own FROM translations WHERE sha = ?", (paper.sha256,)).fetchone()["own"])
+        own["future"] = ["kept", 2]
+        db.execute("UPDATE translations SET own = ? WHERE sha = ?", (json.dumps(own), paper.sha256))
+
+    if change == "retranslate":
+        a.lib.save_translation(paper.id, translated, replace(info, model="other", created_at=1700000010))
+    else:
+        a.lib.remove_translation(paper.id)
+    a.sync()
+    obj = json.loads((a.storage.root / F.translation_json_path(paper.sha256, a.info.id)).read_text(encoding="utf-8"))
+    assert obj["future"] == ["kept", 2]
+    assert obj["alive"] is (change == "retranslate")

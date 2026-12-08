@@ -611,12 +611,14 @@ class SyncEngine:
         own = loads(row["own"], {}) if row else {}
         applied = loads(row["applied"], {}) if row else {}
         exported = 0
+        # 知らない項目（新しい版が足したもの）は、訳文を作り直しても・消しても残す
+        unknown = {k: v for k, v in own.items() if k not in ("hlc", "alive", "pdf_sha", "info")}
         if info is not None and p.has_translation_file:
             pdf_sha = _sha_file(p.translated_path)
-            own = {"hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
+            own = {**unknown, "hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
             applied = {"device": self.device.id, "pdf_sha": pdf_sha}
         elif info is None and base is not None:
-            own = {"hlc": str(self.clock.tick()), "alive": False, "pdf_sha": "", "info": None}
+            own = {**unknown, "hlc": str(self.clock.tick()), "alive": False, "pdf_sha": "", "info": None}
             applied = {}
         elif info is None:
             return

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -131,7 +131,12 @@ def text_fonts(names: frozenset[str]) -> Iterator[None]:
 
 
 def is_mono_font(font: str) -> bool:
-    return _is_named_mono_font(base_name(font))
+    """等幅のフォントか（名前、または文書の中の送り幅から）。"""
+    name = base_name(font)
+    if _is_named_mono_font(name):
+        return True
+    profile = _PROFILE.get()
+    return profile is not None and name in profile.mono
 
 
 @lru_cache(maxsize=1024)
@@ -212,6 +217,7 @@ class FontProfile:
     """1 つの文書の、名前によらないフォントの判定。名前はサブセット接頭辞を除いたもの。"""
 
     math: frozenset[str] = frozenset()  # 中身から数式・記号のフォントとしたもの
+    mono: frozenset[str] = frozenset()  # 送り幅から等幅としたもの
     reasons: Mapping[str, str] = field(default_factory=dict)  # 判定の理由（フォント名と数だけ。本文は含めない）
 
 
@@ -258,15 +264,30 @@ class _Usage:
     single: int = 0
     symbols: int = 0
     chars: int = 0
+    letters: int = 0
+    words: int = 0  # 3 文字以上の英字の続きの数（等幅の候補にだけ使う。数えるのは打ち切る）
     has_word: bool = False
     in_word: int = 0  # 前後とも空白なしで英字 2 字以上に挟まれたスパン（"non" "−" "linear"）
 
+
+# 送り幅から等幅とする条件
+_MIN_MONO_GLYPHS = 15  # 幅を持つグリフの数（少ないサブセットは、たまたま同じ幅になる）
+_MIN_MONO_LETTERS = 0.5  # 英字の割合（記号・印のフォントは送り幅が揃っていても等幅の文章ではない）
+_MIN_MONO_WORDS = 2
+_WORD3 = re.compile(r"[A-Za-z]{3,}")
+
+# 送り幅を調べる関数。フォント名を受け取り、幅を持つグリフがすべて同じ幅で、その数が十分なら True
+UniformWidths = Callable[[str], bool]
 
 _ENDS_WITH_LETTERS = re.compile(r"[A-Za-z]{2}$")
 _STARTS_WITH_LETTERS = re.compile(r"^[A-Za-z]{2}")
 
 
-def build_font_profile(lines: Iterable[Iterable[tuple[str, str]]], body_font: str = "") -> FontProfile:
+def build_font_profile(
+    lines: Iterable[Iterable[tuple[str, str]]],
+    body_font: str = "",
+    uniform_widths: UniformWidths | None = None,
+) -> FontProfile:
     """行ごとのスパン（フォント名, 文字列）の並びから、文書のフォントの判定を作る。
 
     数式とするのは、名前で数式でも番号名の Elsevier のフォントでもなく、本文のフォント（body_font）でもなく、
@@ -290,6 +311,8 @@ def build_font_profile(lines: Iterable[Iterable[tuple[str, str]]], body_font: st
             u.single += len(t) == 1
             if not u.has_word and _LETTER_RUN.search(t):
                 u.has_word = True
+            if u.words < _MIN_MONO_WORDS:
+                u.words += len(_WORD3.findall(t))
             if (
                 t == text
                 and 0 < i < len(spans) - 1
@@ -301,9 +324,24 @@ def build_font_profile(lines: Iterable[Iterable[tuple[str, str]]], body_font: st
                 if not c.isspace():
                     u.chars += 1
                     u.symbols += _is_math_symbol(c)
+                    u.letters += c.isascii() and c.isalpha()
     math: set[str] = set()
+    mono: set[str] = set()
     reasons: dict[str, str] = {}
     for name, u in usage.items():
+        # 等幅: 英字の文章を組み、送り幅がすべて同じもの。スキャンの OCR の透明な文字（GlyphLessFont）は、
+        # 送り幅が揃っていても本文なので除く。送り幅は、ここまでの条件を満たす候補だけ調べる
+        if (
+            uniform_widths is not None
+            and not _is_named_mono_font(name)
+            and "glyphless" not in name.lower()
+            and u.words >= _MIN_MONO_WORDS
+            and u.letters >= u.chars * _MIN_MONO_LETTERS
+            and uniform_widths(name)
+        ):
+            mono.add(name)
+            reasons[name] = f"content-mono spans={u.spans} letters={u.letters}/{u.chars} uniform-widths"
+            continue
         if (
             u.spans >= _MIN_SPANS
             and not u.has_word
@@ -316,4 +354,42 @@ def build_font_profile(lines: Iterable[Iterable[tuple[str, str]]], body_font: st
             reasons[name] = (
                 f"content-math spans={u.spans} single={u.single} words=0 symbols={u.symbols}/{u.chars}"
             )
-    return FontProfile(math=frozenset(math), reasons=reasons)
+    return FontProfile(math=frozenset(math), mono=frozenset(mono), reasons=reasons)
+
+
+_NUMBER = re.compile(rb"-?\d+(?:\.\d+)?|\[|\]")
+
+
+def advance_widths(widths: bytes, cid: bool) -> list[float]:
+    """フォント辞書の /Widths（単純フォント）または /W（CID フォント）の配列から、0 でない送り幅を取り出す。
+
+    /W は "c [w1 w2 …]"（c から順に）と "c_first c_last w"（範囲を同じ幅で）の並び。
+    """
+    tokens = _NUMBER.findall(widths)
+    if tokens[:1] == [b"["] and tokens[-1:] == [b"]"]:  # 配列そのものの括弧
+        tokens = tokens[1:-1]
+    if not cid:
+        return [float(t) for t in tokens if t not in (b"[", b"]") and float(t) > 0]
+    out: list[float] = []
+    nums: list[float] = []
+    inner: list[float] | None = None
+    for t in tokens:
+        if t == b"[":
+            inner = []
+        elif t == b"]":
+            out.extend(w for w in inner or () if w > 0)
+            inner, nums = None, []
+        elif inner is not None:
+            inner.append(float(t))
+        else:
+            nums.append(float(t))
+            if len(nums) == 3:  # c_first c_last w
+                first, last, w = nums
+                if w > 0:
+                    out.extend([w] * int(min(max(last - first + 1, 0), 65536)))
+                nums = []
+    return out
+
+
+def widths_are_uniform(widths: list[float]) -> bool:
+    return len(widths) >= _MIN_MONO_GLYPHS and max(widths) - min(widths) <= 0.5

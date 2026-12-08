@@ -241,3 +241,71 @@ def test_font_that_sets_a_character_inside_a_word_is_not_math(words):
     assert not build_font_profile(lines, "Times-Roman").math
     # 語の途中に無ければ（単独の記号だけなら）数式
     assert build_font_profile(lines[len(words):], "Times-Roman").math == {"Qzqalt"}
+
+
+# ---- 送り幅による等幅の判定 ---------------------------------------------------------------
+
+
+def test_advance_widths_reads_simple_and_cid_arrays():
+    from spectra.core.fonts import advance_widths, widths_are_uniform
+
+    assert advance_widths(b"[600 600 0 600]", cid=False) == [600.0, 600.0, 600.0]
+    assert advance_widths(b"[ 0 95 600 ]", cid=True) == [600.0] * 96
+    assert advance_widths(b"[3 [500 600] 10 12 250]", cid=True) == [500.0, 600.0, 250.0, 250.0, 250.0]
+    assert widths_are_uniform([600.0] * 20)
+    assert not widths_are_uniform([600.0] * 10)  # グリフが少ないサブセットは、たまたま揃う
+    assert not widths_are_uniform([600.0] * 19 + [500.0])
+
+
+def _mono_profile(font, texts, uniform=True, body="Times-Roman"):
+    from spectra.core.fonts import build_font_profile
+
+    return build_font_profile(
+        [[("Times-Roman", "the model fits")]] + [[(font, t)] for t in texts], body, lambda n: uniform and n == font
+    )
+
+
+_CODE = ["sample_cache.append(channel.read_raw())", "display_meter.update(sample_cache[-1])"]
+
+
+def test_unknown_font_with_uniform_widths_that_sets_text_is_mono():
+    from spectra.core.fonts import font_profile, is_mono_font
+
+    profile = _mono_profile("Qzqterm", _CODE)
+    assert profile.mono == {"Qzqterm"}
+    assert not is_mono_font("Qzqterm")
+    with font_profile(profile):
+        assert is_mono_font("Qzqterm")
+
+
+@pytest.mark.parametrize(
+    ("font", "texts", "uniform", "body"),
+    [
+        pytest.param("Qzqterm", _CODE, False, "Times-Roman", id="proportional"),
+        pytest.param("GlyphLessFont", _CODE, True, "Times-Roman", id="ocr-glyphless"),  # スキャンの OCR の文字
+        pytest.param("Qzqterm", _CODE, True, "Qzqterm", id="body-font"),
+        pytest.param("Qzqdings", ["●", "■", "◆", "✓", "★"], True, "Times-Roman", id="dingbats"),
+        pytest.param("Qzqterm", ["x", "y"], True, "Times-Roman", id="no-words"),
+    ],
+)
+def test_fonts_that_are_not_mono_by_widths(font, texts, uniform, body):
+    assert not _mono_profile(font, texts, uniform, body).mono
+
+
+def test_code_in_an_unknown_font_with_uniform_widths_is_not_translated():
+    """名前の一覧に無い等幅のフォント（送り幅がすべて同じ）で組んだコードは訳さない。本文は訳す。"""
+    from spectra.core.models import SkipReason
+
+    doc = pymupdf.open()
+    page = _body_page(doc)
+    for i, line in enumerate(_CODE):
+        write_runs(page, 56.0, 420.0 + 12.0 * i, [(line, "cour", 9.0)])
+    for xref, _ext, _type, _base, name, _enc in doc.get_page_fonts(0):
+        if name == "cour":
+            doc.xref_set_key(xref, "BaseFont", "/Qzqterm-Regular")
+            doc.xref_set_key(xref, "FirstChar", "32")
+            doc.xref_set_key(xref, "LastChar", "126")
+            doc.xref_set_key(xref, "Widths", "[" + " ".join(["600"] * 95) + "]")
+    analysis = analyze_document(pymupdf.open("pdf", doc.tobytes()))
+    assert _find(analysis, "sample_cache").skip == SkipReason.CODE
+    assert _find(analysis, LOREM[0]).translate

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import defaultdict
 from collections.abc import Callable
 
 import pymupdf
@@ -16,12 +17,15 @@ from .classify import (
 )
 from .extract import TEXT_FLAGS, extract_blocks
 from .fonts import (
+    advance_widths,
+    base_name,
     build_font_profile,
     find_text_fonts,
     font_profile,
     has_numbered_adv_fonts,
     is_math_font,
     text_fonts,
+    widths_are_uniform,
 )
 from .models import (
     LINE_ART_CHAR,
@@ -88,12 +92,53 @@ def _analyze(
     body_font = estimate_body_font(all_blocks)
     # 抽出・本文の推定は名前だけで判定し、ブロックの判定からは、文書の中での使われ方による判定も加える
     profile = build_font_profile(
-        ([(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines), body_font
+        ([(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines),
+        body_font,
+        uniform_widths=_uniform_widths_checker(doc, pages),
     )
     for name, reason in profile.reasons.items():
         log.debug("font %s: %s", name, reason)
     with font_profile(profile):
         return _classify(doc, options, pages, blocks, body_size, body_font, progress, should_cancel)
+
+
+def _uniform_widths_checker(doc: pymupdf.Document, pages: range) -> Callable[[str], bool]:
+    """フォント名を受け取り、その名前のフォント（すべての xref）の送り幅がすべて同じかを返す関数。
+
+    送り幅は、等幅の候補になったフォントについてだけ、xref ごとに 1 回読む。読めないときは等幅としない。
+    """
+    xrefs: dict[str, set[tuple[int, str]]] = defaultdict(set)
+    for pno in pages:
+        for xref, _ext, ftype, basefont, *_ in doc.get_page_fonts(pno):
+            xrefs[base_name(basefont)].add((xref, ftype))
+
+    def check(name: str) -> bool:
+        # スパンのフォント名が BaseFont の先頭だけのことがある（"UnlistedTerminal" と "UnlistedTerminal Regular"）。
+        # その名前で始まるものが複数あれば、すべての送り幅が揃っているときだけ等幅とする
+        found = xrefs.get(name) or {
+            x for key, xs in xrefs.items() if key.replace(" ", "").startswith(name.replace(" ", "")) for x in xs
+        }
+        return bool(found) and all(_widths_are_uniform(doc, xref, ftype) for xref, ftype in found)
+
+    return check
+
+
+def _widths_are_uniform(doc: pymupdf.Document, xref: int, ftype: str) -> bool:
+    try:
+        cid = ftype == "Type0"
+        if cid:
+            m = re.search(r"(\d+) 0 R", doc.xref_get_key(xref, "DescendantFonts")[1])
+            if not m:
+                return False
+            xref = int(m.group(1))
+        kind, value = doc.xref_get_key(xref, "W" if cid else "Widths")
+        if kind == "xref":
+            value = doc.xref_object(int(value.split()[0]))
+        elif kind != "array":
+            return False
+        return widths_are_uniform(advance_widths(value.encode(), cid))
+    except (RuntimeError, ValueError):
+        return False
 
 
 def _classify(

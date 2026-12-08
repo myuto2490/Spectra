@@ -280,8 +280,25 @@ class Renderer:
             if offset is not None:
                 offset -= clipped[1] - rect[1]  # 上端を下げた分、原文の 1 行目の位置は枠の上端に近づく
                 offset = offset if offset > 0 else None
-            frames.append(Frame(page=r.page, rect=clipped, style=r.style, first_baseline_offset=offset))
+            room = self._room_below(seg, i, clipped)
+            frames.append(Frame(page=r.page, rect=clipped, style=r.style, first_baseline_offset=offset, room_below=room))
         return frames
+
+    def _room_below(self, seg: Segment, index: int, rect: Rect) -> float:
+        """枠 rect の下端から、すぐ下にあるもの（他の段落の枠・訳さないテキスト・図表・罫線）までの空き（pt）。
+
+        最後の行の字は、この空きの分だけ枠の下にはみ出してよい（layout._frame_capacity）。
+        """
+        r = seg.regions[index]
+        x0, y0, x1, y1 = rect
+        own = {o.block_index for o in seg.regions if o.page == r.page}
+        geo = self.geometry(r.page)
+        below = list(geo.obstacles(own, r.rect))
+        below += [o for sid, o in self._translated_rects(r.page) if sid != seg.id]
+        below += [o.rect for k, o in enumerate(seg.regions) if k != index and o.page == r.page]
+        tops = [o[1] for o in below if min(x1, o[2]) - max(x0, o[0]) > 1 and o[3] > y1 and o[1] > y0]
+        bottom = min(tops + [geo.page_rect[3]])
+        return max(0.0, bottom - y1)
 
     def _clip_to_neighbors(self, seg: Segment, pno: int, rect: Rect, earlier: list[Rect] = ()) -> Rect:
         """他の段落の枠と重なる部分を削る（訳文どうしが重なって書かれることを防ぐ）。

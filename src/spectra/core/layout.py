@@ -103,6 +103,9 @@ class Frame:
     rect: Rect
     style: TextStyle
     first_baseline_offset: float | None = None  # 原文の 1 行目ベースラインの rect 上端からの距離
+    # 最後の行の字が rect の下端からはみ出してよい量（pt）。下にある別の段落・図などまでの空き。
+    # None なら字の大きさの 0.25 倍まで（下に何があるか分からないとき）
+    room_below: float | None = None
 
 
 @dataclass
@@ -382,11 +385,23 @@ def break_lines(atoms: list[Atom], widths_em: list[float], fonts: FontBook, over
 # ---- 流し込みと縮小 ---------------------------------------------------------
 
 
+_OVERSHOOT = 0.25  # 最後の行の字が枠の下端からはみ出してよい量の上限（em）
+
+
 def _frame_capacity(frame: Frame, size: float, pitch: float) -> int:
+    """枠に入る行数。
+
+    枠は原文の行の矩形なので、和文の字（高さ 1 em）を原文と同じ行送りで並べると、最後の行が枠の下端から少し
+    はみ出す。はみ出してよいのは、下の空き（room_below）の分だけ（上限 0.25 em）。下の段落に接している枠で
+    はみ出すと、最後の行が下の段落の 1 行目に重なる。
+    """
     h = frame.rect[3] - frame.rect[1] - _top_pad(frame, frame.style)
-    if h + size * 0.25 < size:
+    over = size * _OVERSHOOT
+    if frame.room_below is not None:
+        over = max(0.0, min(over, frame.room_below))
+    if h + over < size:
         return 0
-    return 1 + max(0, math.floor((h - size + size * 0.25) / pitch + 1e-6))
+    return 1 + max(0, math.floor((h - size + over) / pitch + 1e-6))
 
 
 def _line_slots(frames: list[Frame], size: float, pitch: float, indent: float) -> list[tuple[int, float]]:

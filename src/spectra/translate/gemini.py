@@ -20,7 +20,7 @@ from typing import ClassVar
 
 import httpx
 
-from ..core.markup import placeholder
+from ..core.markup import placeholder, placeholders_match
 from ..core.options import Formality, TranslateOptions
 from ..core.textnorm import is_degenerate, looks_untranslated, needs_translation
 from .base import Translator, Usage
@@ -309,7 +309,7 @@ class GeminiTranslator(Translator):
             self._good_response()
         if result is not None and len(result) == len(texts):
             if len(texts) > 1:
-                bad = [i for i, (s, t) in enumerate(zip(texts, result)) if t is None or not t.strip() or looks_untranslated(s, t)]
+                bad = [i for i, (s, t) in enumerate(zip(texts, result)) if _unusable(s, t)]
                 if bad:
                     self._log_bad(texts, result, bad)
                     self._resend(texts, result, bad, budget)
@@ -324,6 +324,9 @@ class GeminiTranslator(Translator):
                 return [""]
             elif looks_untranslated(s, t):
                 log.warning("gemini: one item came back in English")
+                return [None]
+            elif not placeholders_match(s, t):
+                log.warning("gemini: one item came back with missing or mixed-up placeholders")
                 return [None]
             return result
         # 件数が合わない・ブロックされた場合は分割してやり直す（1 件でも訳せなければ None）
@@ -379,13 +382,18 @@ class GeminiTranslator(Translator):
         echoed = sum(1 for i in bad if result[i] is not None and result[i] == texts[i])
         empty = sum(1 for i in bad if result[i] is not None and not result[i].strip())
         garbled = sum(1 for i in bad if result[i] is None)
-        english = len(bad) - echoed - empty - garbled
+        tags = sum(
+            1
+            for i in bad
+            if result[i] is not None and result[i].strip() and not looks_untranslated(texts[i], result[i])
+        )
+        english = len(bad) - echoed - empty - garbled - tags
         needed = [i for i, s in enumerate(texts) if needs_translation(s)]
         whole = bool(needed) and set(needed) <= set(bad)
         log.warning(
-            "gemini: %d of %d items came back untranslated (echoed %d, other English %d, empty %d, garbled %d%s); "
-            "model=%s, batch of %d chars",
-            len(bad), len(texts), echoed, english, empty, garbled, "; whole batch" if whole else "",
+            "gemini: %d of %d items came back untranslated (echoed %d, other English %d, empty %d, garbled %d, "
+            "placeholders %d%s); model=%s, batch of %d chars",
+            len(bad), len(texts), echoed, english, empty, garbled, tags, "; whole batch" if whole else "",
             self.model, sum(len(t) for t in texts),
         )
 
@@ -486,6 +494,13 @@ class GeminiTranslator(Translator):
         if r.status_code >= 500:
             raise ServiceError(f"HTTP {r.status_code}（Gemini が混み合っています）")
         raise TranslatorError(f"Gemini がリクエストを拒否しました（HTTP {r.status_code}）{': ' + message if message else ''}")
+
+
+def _unusable(source: str, translated: str | None) -> bool:
+    """崩れた・空・英語のまま・数式などの要素を落とした（取り違えた）答え。送り直す。"""
+    if translated is None or not translated.strip():
+        return True
+    return looks_untranslated(source, translated) or not placeholders_match(source, translated)
 
 
 def _shrinking_groups(items: list[int], count: int) -> list[list[int]]:

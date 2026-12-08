@@ -196,8 +196,9 @@ def _text_atoms(text: str, fonts: FontBook, latin_role: FontRole, bold: bool, ou
         i = j
 
 
-# 保護要素が上下にはみ出してよい範囲（em）。これを超える分数などは縮めて前後の行に重ならないようにする
-_RUN_TOP, _RUN_BOTTOM = 1.1, -0.4
+# 保護要素が上下にはみ出してよい範囲（em）。これを超える分数などは縮める。はみ出した分は行間を広げて
+# 前後の行に重ならないようにする（_extra_leading）ので、段落中の分数が読めないほど小さくならない程度に取る
+_RUN_TOP, _RUN_BOTTOM = 1.35, -0.6
 
 
 def _run_fit_scale(run: InlineRun) -> float:

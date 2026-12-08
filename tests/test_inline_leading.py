@@ -76,3 +76,18 @@ def test_spread_lines_never_leave_the_frame(fonts):
     assert r.fits
     for g in r.placed:
         assert g.y <= height + (ASCENT - 0.75) * SIZE + 0.01
+
+
+def test_a_small_fraction_keeps_its_size(fonts):
+    """前後の行との間は行間で空けるので、少し背の高い分数（上 1.1 字・下 0.55 字に届く）を縮めない。"""
+    run = InlineRun(
+        (
+            InlinePiece("1", 0.75, 0.55, False, False, 0, True, dx_ratio=0.0),
+            InlinePiece("2", 0.75, -0.4, False, False, 0, True, dx_ratio=0.0),
+        ),
+        width_ratio=0.5,
+    )
+    tokens = parse(TEXT + '<x id="0"/>' + TEXT, {0})
+    r = layout(tokens, {0: run}, [Frame(0, (0.0, 0.0, 200.0, 500.0), _style())], fonts, text_scale=1.0)
+    num = next(g for g in r.placed if g.text == "1")
+    assert num.size == pytest.approx(0.75 * SIZE)

@@ -190,6 +190,8 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
                 p.protected = True
                 changed = True
 
+    _protect_scripts(pieces)
+
     # 下付きの添字が直に付いた斜体の名前（noise_ν、sky_trans_ν など）は変数名なので数式に含める
     for i, p in enumerate(pieces):
         lowered = p.span.origin[1] - baseline > base_size * 0.1
@@ -203,6 +205,26 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
             pieces[j].protected = True
             j -= 1
     return _extend_formulas(pieces)
+
+
+def _protect_scripts(pieces: list[_Piece]) -> None:
+    """隣の数式の字より小さく、ベースラインが上下にずれた要素（式の添字の英単語）を保護する。
+
+    式の行（"dG² normally aligned = dS₁ ..."）では、添字の英単語の字数が多いと段落の字の大きさが添字の大きさに
+    なり、本文の字の大きさとの比較では添字と分からない。隣（空白を飛ばした次の要素）が数式で、それより
+    0.8 倍未満に小さく、その字の大きさの 0.15 倍を超えて上下にずれているものだけを添字とみなす。
+    """
+    for i, p in enumerate(pieces):
+        if p.protected or not p.text.strip():
+            continue
+        for step in (-1, 1):
+            other, _ = _neighbor(pieces, i, step)
+            if other is None or not other.protected or _CITATION.fullmatch(other.text.strip()):
+                continue
+            ref = other.span
+            if p.span.size < ref.size * 0.8 and abs(p.span.origin[1] - ref.origin[1]) > ref.size * 0.15:
+                p.protected = True
+                break
 
 
 # 式の中で、隣の項とつながる記号（関係・演算・矢印）
@@ -290,10 +312,23 @@ def _extend_formulas(pieces: list[_Piece]) -> list[_Piece]:
             right, right_spaced = _neighbor(pieces, i, 1)
             from_left = left is not None and _joins(left, p, left_spaced, "right")
             from_right = right is not None and _joins(right, p, right_spaced, "left")
+            if _short_variable(p) and right is not None and not right_spaced and _script_of(right, p):
+                p.protected = True  # 添字の付いた変数（"dG²" "dS₁"）
+                changed = True
+                break
             if not (from_left or from_right):
                 continue
-            if (_italic_word(p) and len(p.text.strip()) == 1) or (p.exact and p.text.strip().lstrip("(") in _FUNCTIONS):
+            if (
+                (_italic_word(p) and len(p.text.strip()) == 1)
+                or (p.exact and p.text.strip().lstrip("(") in _FUNCTIONS)
+                or (_italic_word(p) and len(p.text.strip()) == 2 and _after_operator(left, from_left))
+                or (from_left and _small_index(p, left))
+            ):
                 p.protected = True
+                changed = True
+                break
+            if from_left and p.text.strip() == "," and _closes_after(pieces, i) and _unclosed(_formula_before(pieces, i)):
+                p.protected = True  # "(θ, φ)" の "," は式の中の区切り
                 changed = True
                 break
             if from_left and p.text.lstrip().startswith(")") and _unclosed(_formula_before(pieces, i)):
@@ -327,6 +362,48 @@ def _formula_before(pieces: list[_Piece], i: int) -> str:
     while j > 0 and (pieces[j - 1].protected or not pieces[j - 1].text.strip()):
         j -= 1
     return "".join(p.text for p in pieces[j:i])
+
+
+def _short_variable(p: _Piece) -> bool:
+    """斜体の 1〜2 文字の名前（"dS" "dG"）。"""
+    return _italic_word(p) and len(p.text.strip()) <= 2
+
+
+def _script_of(script: _Piece, name: _Piece) -> bool:
+    """script が name の添字（name の字より小さく、保護した要素か、小さな数）か。"""
+    if script.span.size >= name.span.size * 0.8:
+        return False
+    return script.protected or re.fullmatch(r"\s*\d{1,2}\s*", script.text) is not None
+
+
+def _after_operator(left: _Piece | None, from_left: bool) -> bool:
+    """左の式が関係・演算の記号で終わるか（"= dS" の "dS" のような 2 文字の変数を式に取り込むため）。"""
+    return from_left and left is not None and left.text.strip()[-1:] in _JOINING
+
+
+def _small_index(p: _Piece, left: _Piece | None) -> bool:
+    """式の直後の、式の字より小さい数（"dS₁" の "1"。ベースラインが同じ位置に組まれた添字）か。"""
+    return (
+        left is not None
+        and re.fullmatch(r"\s*\d{1,2}\s*", p.text) is not None
+        and p.span.size < left.span.size * 0.8
+    )
+
+
+def _closes_after(pieces: list[_Piece], i: int) -> bool:
+    """i の後に、保護した要素と "," と空白だけをはさんで、")" で始まる要素が続くか（"(θ, φ)" の "," のため）。"""
+    seen = False
+    for p in pieces[i + 1 :]:
+        t = p.text.strip()
+        if p.protected and t:
+            if t.endswith(")") and seen:
+                return True
+            seen = True
+        elif t.startswith(")"):
+            return seen
+        elif t and t != ",":
+            return False
+    return False
 
 
 def _unclosed(text: str) -> bool:

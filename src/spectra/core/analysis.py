@@ -6,6 +6,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable
+from itertools import groupby
 
 import pymupdf
 
@@ -30,6 +31,7 @@ from .fonts import (
 from .models import (
     LINE_ART_CHAR,
     LINE_ART_FONT,
+    BlockKind,
     DocumentAnalysis,
     PageAnalysis,
     RestoreGlyph,
@@ -276,6 +278,7 @@ def mark_figure_and_table_text(pa: PageAnalysis, page: pymupdf.Page) -> None:
     """図・表として検出されなかった図表の中の文字を、訳さないことにする（訳す側に変えることはしない）。
 
     - 語と語の間に長い矢印・線が引かれた 1 行（"measurand ──→ measurement(s)" のような図の中のラベル）
+    - グラフの下端の目盛り線と位置が揃う数値の行と、その直下にまとまった軸名
     - "TABLE x" の見出しのすぐ下の横線と、同じ幅の下の横線に挟まれた、表の行（罫線の少ない表）
     - 表のすぐ上下に切り離された、表と同じ左端・同じ列の位置を持つ 1 行（表の最後の行など）
     """
@@ -286,6 +289,7 @@ def mark_figure_and_table_text(pa: PageAnalysis, page: pymupdf.Page) -> None:
     rules = [_hrule(d) for d in drawings]
     rules = [r for r in rules if r is not None]
     _mark_diagram_lines(pa, drawings)
+    _mark_plot_axes(pa, page, drawings)
     _mark_ruled_tables(pa, rules)
     _join_table_rows(pa)
 
@@ -333,6 +337,80 @@ def _arrow_like(dr: dict) -> bool:
     x0, y0, x1, y1 = dr["rect"]
     kinds = {item[0] for item in dr.get("items", ())}
     return "f" in (dr.get("type") or "") and "l" in kinds and y1 - y0 >= 1.5
+
+
+_TICK_NUMBER = re.compile(r"[+−-]?(?:\d+(?:\.\d+)?|\.\d+)")
+
+
+def _mark_plot_axes(pa: PageAnalysis, page: pymupdf.Page, drawings: list[dict]) -> None:
+    if not pa.figure_rects:
+        return
+    # 図の下端と接する短い縦線を、目盛り線の候補にする。
+    strokes = []
+    for dr in drawings:
+        x0, y0, x1, y1 = dr["rect"]
+        if dr["type"] == "s" and x1 - x0 <= 0.5 and 0.5 <= y1 - y0 <= 8:
+            strokes.append(((x0 + x1) / 2, y0, y1))
+    ink = _InkFinder(page)
+    for d in pa.decisions:
+        if not d.translate or d.kind not in (BlockKind.BODY, BlockKind.HEADING) or len(d.block.lines) != 2:
+            continue
+        numbers, title = d.block.lines
+        spans = [s for s in numbers.spans if s.text.strip()]
+        if not spans or not all(_TICK_NUMBER.fullmatch(word) for s in spans for word in s.text.split()):
+            continue
+        size = max(s.size for s in spans)
+        label = title.text.strip()
+        if (
+            not 1 <= len(label.split()) <= 5
+            or label.endswith((".", ":", "?", "!"))
+            or not 0 < title.baseline - numbers.baseline <= size * 1.5
+        ):
+            continue
+        for left, _, right, bottom in pa.figure_rects:
+            if (
+                not -1 <= numbers.bbox[1] - bottom <= size * 0.6
+                or numbers.bbox[0] < left - size * 1.5
+                or numbers.bbox[2] > right + size * 1.5
+                or title.bbox[0] < left - size / 2
+                or title.bbox[2] > right + size / 2
+                or abs((title.bbox[0] + title.bbox[2] - left - right) / 2) > size
+            ):
+                continue
+            ticks = {x for x, y0, y1 in strokes if left - 1 <= x <= right + 1 and y0 - 0.5 <= bottom <= y1 + 0.5}
+            if len(ticks) >= 3 and _matches_plot_ticks(spans, ticks, ink):
+                d.skip = SkipReason.FIGURE
+                break
+
+
+def _matches_plot_ticks(spans: list[Span], ticks: set[float], ink: _InkFinder) -> bool:
+    def nearest(x: float) -> float:
+        return min(ticks, key=lambda tick: abs(tick - x))
+
+    matched = set()
+    for span in spans:
+        center = (span.bbox[0] + span.bbox[2]) / 2
+        tick = nearest(center)
+        if _TICK_NUMBER.fullmatch(span.text.strip()) and abs(tick - center) <= 1:
+            matches = {tick}
+        else:
+            # 間隔が狭いと複数の値が同じスパンにまとまり、値の間の空白も失われる。
+            # 個々の字形を最寄りの目盛りに割り当て、数値と目盛りの対応を確認する。
+            glyphs = sorted(ink.glyphs(span), key=lambda g: g[1][0])
+            matches = set()
+            for tick, glyph_group in groupby(glyphs, key=lambda g: nearest((g[1][0] + g[1][2]) / 2)):
+                group = list(glyph_group)
+                value = "".join(g[0] for g in group)
+                center = (group[0][1][0] + group[-1][1][2]) / 2
+                if not _TICK_NUMBER.fullmatch(value) or abs(tick - center) > 1:
+                    return False
+                matches.add(tick)
+            if len(matches) < 2:
+                return False
+        if matched & matches:
+            return False
+        matched.update(matches)
+    return len(matched) >= 3
 
 
 def _mark_ruled_tables(pa: PageAnalysis, rules: list[tuple[float, float, float]]) -> None:

@@ -334,6 +334,8 @@ class SyncEngine:
                 continue
             if devices:
                 continue  # 端末の情報だけを返す（形式の版を確かめる前に、ほかの記録を使わない）
+            if F.newer_file({"v": data.get("_v")}):
+                continue  # 新しい版が解析して記録した、この版より新しい形のファイル（版を下げても使わない）
             if data.get("device") == self.device.id:
                 continue  # 自分のファイル（とその競合コピー）は sync.sqlite3 の記録が正しい
             self._observe(data)
@@ -382,7 +384,7 @@ class SyncEngine:
             }
         if data is None:
             return None
-        return {**data, "_kind": kind, "_key": k}
+        return {**data, "_kind": kind, "_key": k, "_v": obj.get("v")}
 
     def _observe(self, data: dict) -> None:
         stamps = [e[1] for e in data.get("fields", {}).values()]

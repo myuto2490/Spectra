@@ -240,3 +240,31 @@ def test_nothing_is_exported_when_the_device_info_cannot_be_written(devices, pdf
     assert b.lib.papers() == []
     report = a.sync()  # 次の回には書き出す
     assert report.exported > 0
+
+
+def test_cached_file_of_a_newer_v_is_not_used_after_a_downgrade(devices, pdf, monkeypatch):
+    a, b = devices("A"), devices("B")
+    paper = a.lib.add(pdf(seed=1))[0]
+    a.lib.update_metadata(paper.id, Metadata(title="Old Title"), manual_fields={"title"})
+    a.sync()
+    b.sync()
+    a.lib.update_metadata(paper.id, Metadata(title="New Title"), manual_fields={"title"})
+    a.sync()
+    path = _state_file(a, paper.sha256)
+    obj = json.loads(path.read_text(encoding="utf-8"))
+    obj["v"] = F.FILE_VERSION + 1
+    path.write_text(json.dumps(obj), encoding="utf-8")
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+
+    # 新しい版の B が解析して記録したところで止まり、同じエンジンのまま前の版に戻った
+    def stop(*_args, **_kw):
+        raise InterruptedError
+
+    with monkeypatch.context() as m:
+        m.setattr(F, "FILE_VERSION", F.FILE_VERSION + 1)
+        m.setattr(b.engine, "_merge", stop)
+        with pytest.raises(InterruptedError):
+            b.sync()
+    b.sync()
+    assert b.lib.find_by_sha(paper.sha256).metadata.title == "Old Title"

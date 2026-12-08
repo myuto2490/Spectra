@@ -225,8 +225,8 @@ _PROFILE: ContextVar[FontProfile | None] = ContextVar("font_profile", default=No
 
 
 @contextmanager
-def font_profile(profile: FontProfile) -> Iterator[None]:
-    """この中では、profile の判定を名前の判定に加える。外では名前だけで判定する。"""
+def font_profile(profile: FontProfile | None) -> Iterator[None]:
+    """この中では、profile の判定を名前の判定に加える。None なら名前だけで判定する（外側の文書の判定を使わない）。"""
     token = _PROFILE.set(profile)
     try:
         yield

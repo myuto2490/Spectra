@@ -61,7 +61,8 @@ def analyze_document(
 ) -> DocumentAnalysis:
     options = options or AnalysisOptions()
     pages = page_range(doc, options)
-    with text_fonts(_document_text_fonts(doc, pages)):
+    # 抽出と本文の推定は名前だけで判定する。進捗の通知の中などで別の文書を解析しているときも、その文書の判定を使わない
+    with font_profile(None), text_fonts(_document_text_fonts(doc, pages)):
         return _analyze(doc, options, pages, progress, should_cancel)
 
 

@@ -309,3 +309,19 @@ def test_code_in_an_unknown_font_with_uniform_widths_is_not_translated():
     analysis = analyze_document(pymupdf.open("pdf", doc.tobytes()))
     assert _find(analysis, "sample_cache").skip == SkipReason.CODE
     assert _find(analysis, LOREM[0]).translate
+
+
+def test_analysis_inside_another_documents_analysis_uses_its_own_fonts():
+    """外側の文書の判定（そこでは数式のフォント）を、別の文書の解析（そこでは本文のフォント）に持ち込まない。"""
+    from spectra.core.fonts import FontProfile, font_profile
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    for i in range(12):
+        page.insert_text((56.0, 80.0 + 14.0 * i), " ".join(LOREM[i : i + 9]), fontname=BODY, fontsize=11.0)
+    doc = _rename_font(doc, 0, BODY, "Qzqshared-Regular")
+    standalone = analyze_document(doc)
+    with font_profile(FontProfile(math=frozenset({"Qzqshared-Regular"}))):
+        analysis = analyze_document(doc)
+    assert analysis.body_size == standalone.body_size == 11.0  # 本文の推定は名前だけで（外側の判定を使わない）
+    assert _find(analysis, LOREM[0]).translate

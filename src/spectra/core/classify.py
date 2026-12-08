@@ -250,9 +250,22 @@ class BlockStats:
 _CODE_TOKEN = re.compile(r"\w\((?!\d)|\w_\w|[{}]|;\s*$|[=!<>]=|->|::|\w\[")
 
 
+# 英語の文の機能語（コードらしさの判定で、識別子を含む英語の文を見分ける）
+_CODE_PROSE_WORDS = frozenset(
+    "the a an of with under and or to in on for from by is are was were that this these which as at into".split()  # noqa: SIM905
+)
+
+
 def _looks_like_code(texts: list[str]) -> bool:
-    """コードらしい書き方（"f(" "a_b" "{" 行末の ";" "==" "->" "x["）が 2 つ以上ある。英語の文には、ほとんど無い。"""
-    return sum(len(_CODE_TOKEN.findall(t)) for t in texts) >= 2
+    """コードらしい書き方（"f(" "a_b" "{" 行末の ";" "==" "->" "x["）が 2 つ以上あり、英語の文ではないもの。
+
+    "The study compares std::vector with std::deque under …" のように、識別子を含む英語の文（機能語が 3 つ以上）は
+    コードとしない。
+    """
+    if sum(len(_CODE_TOKEN.findall(t)) for t in texts) < 2:
+        return False
+    words = re.findall(r"[A-Za-z]+", " ".join(texts))
+    return sum(w.lower() in _CODE_PROSE_WORDS for w in words) < 3
 
 
 def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:

@@ -442,6 +442,8 @@ def test_equations_written_in_words_keep_a_unicode_math_font_math():
         (["as shown by Smith(2020) and Lee(2021) in earlier work"], False),
         (["sample_cache.append(channel.read_raw())"], True),
         (["int main() {", "  return 0;"], True),
+        (["The study compares std::vector with std::deque under a steady workload."], False),
+        (["for (int i = 0; i < n; i++) {", "    total += values[i];", "}"], True),
     ],
 )
 def test_code_like_writing(texts, code):

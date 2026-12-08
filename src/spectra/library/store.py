@@ -217,22 +217,29 @@ class Library:
         """移行が走るときだけ、その前に DB を library-backups/before-migration/ に写す（直近 1 世代。PDF は写さない）。
 
         新しいライブラリ（まだ何も入っていない版 0）と、移行がないときは何もしない。写せなければ、何も変えずに止まる。
-        前の移行が途中で失敗したまま（印 MIGRATION_PENDING が残っている）なら、作り直さずにそのバックアップを使う
-        （途中まで移行した DB で上書きすると、移行の前の内容を取り戻せなくなる）。
+        前の移行が途中で失敗したまま（印 MIGRATION_PENDING が残っている）で、DB の版がバックアップのときより進んでいれば、
+        作り直さずにそのバックアップを使う（途中まで移行した DB で上書きすると、移行の前の内容を取り戻せなくなる）。
+        版がバックアップのときと同じなら、DB は移行の前の中身のまま（移行は 1 段ずつトランザクション）なので取り直す
+        （バックアップから戻した後に、古い版で加えた変更を含めるため）。
         """
         main, state = self._version("main"), self._version("state")
         if main == 0 or (main >= len(MIGRATIONS) and state >= len(STATE_MIGRATIONS)):
             return None
         folder = migration_backup_dir(self.root)
         if (folder / MIGRATION_PENDING).is_file() and (folder / DB_NAME).is_file():
-            log.info("keeping the backup of an unfinished migration")
-            return folder
+            try:
+                taken = json.loads((folder / MIGRATION_PENDING).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                taken = None
+            if taken != {"main": main, "state": state}:
+                log.info("keeping the backup of an unfinished migration")
+                return folder
         tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
         try:
             shutil.rmtree(tmp, ignore_errors=True)
             self.backup_to(tmp)
             (tmp / RESTORE_README).write_text(_restore_readme(self.root, main, state), encoding="utf-8")
-            (tmp / MIGRATION_PENDING).write_text("", encoding="utf-8")
+            (tmp / MIGRATION_PENDING).write_text(json.dumps({"main": main, "state": state}), encoding="utf-8")
             # 前の世代は、新しい写しが揃ってから入れ替える（途中で失敗したら、前の世代を元の名前に戻す）
             shutil.rmtree(old, ignore_errors=True)
             moved = folder.exists()

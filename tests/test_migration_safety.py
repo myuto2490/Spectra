@@ -169,3 +169,27 @@ def test_backup_of_an_unfinished_migration_is_kept_until_it_succeeds(root, monke
     monkeypatch.setattr("spectra.library.store.MIGRATIONS", [*MIGRATIONS, NEXT, "ALTER TABLE papers ADD COLUMN y TEXT"])
     Library(root).close()
     assert _user_version(folder / DB_NAME) == len(MIGRATIONS) + 1  # 次の移行では、新しく取り直す
+
+
+def test_backup_is_retaken_after_restoring_it_and_using_the_old_version(root, monkeypatch):
+    """移行に失敗 → バックアップから戻す → 古い版で変更 → もう一度失敗、の順なら、戻した後の変更を含めて取り直す。"""
+    from spectra.library.store import migration_backup_dir, restore_backup
+
+    folder = migration_backup_dir(root)
+    future = [*MIGRATIONS, NEXT]
+    failing_state = [*STATE_MIGRATIONS, "SELECT * FROM state.no_such_table"]
+    monkeypatch.setattr("spectra.library.store.MIGRATIONS", future)
+    monkeypatch.setattr("spectra.library.store.STATE_MIGRATIONS", failing_state)
+    with pytest.raises(LibraryError):
+        Library(root)
+    restore_backup(folder, root)
+    # 古い版の Spectra で使う（古い版は印を知らないので、印はバックアップのフォルダに残る）
+    db = sqlite3.connect(root / DB_NAME)
+    db.execute("INSERT INTO collections (name) VALUES ('Added after restoring')")
+    db.commit()
+    db.close()
+    with pytest.raises(LibraryError):
+        Library(root)
+    db = sqlite3.connect(folder / DB_NAME)
+    assert db.execute("SELECT name FROM collections").fetchall() == [("Added after restoring",)]
+    db.close()

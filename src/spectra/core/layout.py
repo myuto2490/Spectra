@@ -406,6 +406,55 @@ class _Trial:
     size: float
     pitch: float
     fits: bool
+    leading: list[float] = field(default_factory=list)  # 各行の前に足す空き（pt）
+
+
+# 段落中の数式の字形の上端・下端の見積もり（字の大きさに対する比。括弧や分子・分母の字を大きめに見る）と、
+# 上下の行の字との間に空ける最小の空き（em）
+_INK_TOP, _INK_BOTTOM, _LINE_GAP = 0.8, 0.25, 0.1
+
+
+def _line_extent(line: _Line) -> tuple[float, float]:
+    """行の字形がベースラインから上・下に届く量（em）。段落中の数式（分数・添字）は上下にはみ出すことがある。"""
+    up, down = ASCENT, DESCENT
+    for atom in line.atoms:
+        if atom.kind != AtomKind.INLINE:
+            continue
+        for g in atom.glyphs:
+            up = max(up, g.rise_ratio + g.size_ratio * _INK_TOP)
+            down = max(down, g.size_ratio * _INK_BOTTOM - g.rise_ratio)
+    return up, down
+
+
+def _extra_leading(lines: list[_Line], slots: list[tuple[int, float]], size: float, pitch: float) -> list[float]:
+    """各行の前に足す空き（pt）。分数などの高い数式のある行だけ、同じ枠の前の行との間を広げる（TeX と同じ考え方）。"""
+    out: list[float] = []
+    prev: tuple[int, float] | None = None  # (枠の番号, 前の行の下に届く量)
+    for li, line in enumerate(lines):
+        up, down = _line_extent(line)
+        fi = slots[li][0] if li < len(slots) else -1
+        extra = 0.0
+        if prev is not None and prev[0] == fi:
+            extra = max(0.0, (prev[1] + up + _LINE_GAP) * size - pitch)
+        out.append(extra)
+        prev = (fi, down)
+    return out
+
+
+def _leading_fits(frames: list[Frame], slots: list[tuple[int, float]], leading: list[float], size: float, pitch: float) -> bool:
+    """広げた行間を含めても、各枠の行が枠の高さに収まるか（_frame_capacity と同じ基準）。"""
+    count: dict[int, int] = {}
+    extra: dict[int, float] = {}
+    for li, add in enumerate(leading[: len(slots)]):
+        fi = slots[li][0]
+        count[fi] = count.get(fi, 0) + 1
+        extra[fi] = extra.get(fi, 0.0) + add
+    for fi, n in count.items():
+        fr = frames[fi]
+        h = fr.rect[3] - fr.rect[1] - _top_pad(fr, fr.style)
+        if (n - 1) * pitch + extra[fi] > h - size + size * 0.25 + 1e-6:
+            return False
+    return True
 
 
 def _trial(atoms: list[Atom], frames: list[Frame], style: TextStyle, size: float, pitch: float, fonts: FontBook) -> _Trial:
@@ -414,8 +463,13 @@ def _trial(atoms: list[Atom], frames: list[Frame], style: TextStyle, size: float
     widths_em = [w / size for _, w in slots]
     last_width = (frames[-1].rect[2] - frames[-1].rect[0]) / size
     lines = break_lines(atoms, widths_em, fonts, last_width)
-    fits = len(lines) <= len(slots) and all(ln.natural <= ln.avail + 0.5 + EPS for ln in lines)
-    return _Trial(lines, slots, size, pitch, fits)
+    leading = _extra_leading(lines, slots, size, pitch)
+    fits = (
+        len(lines) <= len(slots)
+        and all(ln.natural <= ln.avail + 0.5 + EPS for ln in lines)
+        and _leading_fits(frames, slots, leading, size, pitch)
+    )
+    return _Trial(lines, slots, size, pitch, fits, leading)
 
 
 def layout(
@@ -478,6 +532,7 @@ def _place(
     placed_runs: list[PlacedRun] = []
     used: list[Rect] = []
     frame_line_index: dict[int, int] = {}
+    frame_leading: dict[int, float] = {}  # 枠ごとの、それまでに広げた行間の合計
     indent = style.first_indent * (size / style.size) if style.size else 0.0
     for li, line in enumerate(trial.lines):
         if li >= len(trial.slots):
@@ -486,8 +541,10 @@ def _place(
         fr = frames[fi]
         k = frame_line_index.get(fi, 0)
         frame_line_index[fi] = k + 1
+        if li < len(trial.leading):
+            frame_leading[fi] = frame_leading.get(fi, 0.0) + trial.leading[li]
         top_pad = _top_pad(fr, style)
-        baseline = fr.rect[1] + top_pad + ASCENT * size + k * pitch
+        baseline = fr.rect[1] + top_pad + ASCENT * size + k * pitch + frame_leading.get(fi, 0.0)
         x0 = fr.rect[0] + (indent if li == 0 else 0.0)
 
         natural_pt = line.natural * size

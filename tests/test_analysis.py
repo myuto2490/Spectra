@@ -1401,3 +1401,35 @@ def test_vector_plot_keeps_tick_numbers_combined_into_one_span():
     assert len(axis.block.lines) == 2
     assert any("125150" in span.text for span in axis.block.lines[0].spans)
     assert axis.skip == SkipReason.FIGURE
+
+
+def _footnotes_in_one_block() -> pymupdf.Document:
+    """脚注 1〜3 が行間を空けずに続き、抽出で 1 つのブロックになるページ（行頭の番号は上付きの小さな数字）。"""
+    from pdf_factory import BODY, LOREM, write_paragraph
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    write_paragraph(page, (72, 520), 100, LOREM, 30)
+    page.draw_line((72, 700), (200, 700), width=0.4)
+    notes = [
+        ("1", "https://example.org/software/toolkit"),
+        ("2", "http://example.net/2018/04/03/annotated.html"),
+        ("3", "In all cases we set the inner size to be four times the hidden size,"),
+    ]
+    y = 712
+    for mark, text in notes:
+        page.insert_text((84, y - 3), mark, fontname=BODY, fontsize=5.5)
+        page.insert_text((88, y), text, fontname=BODY, fontsize=8)
+        y += 10
+    page.insert_text((72, y), "that is, 3072 for the base model and 4096 for the large model.", fontname=BODY, fontsize=8)
+    return pymupdf.open("pdf", doc.tobytes())
+
+
+def test_footnotes_extracted_as_one_block_are_translated_one_by_one():
+    """1 つのブロックにまとめて抽出された脚注は、行頭の番号ごとに別の段落にする（続きの行は前の脚注に付ける）。"""
+    a = analyze_document(_footnotes_in_one_block())
+    notes = [s.source for s in a.segments if "example" in s.source or "inner size" in s.source]
+    assert len(notes) == 3, notes
+    assert "toolkit" in notes[0] and "annotated" not in notes[0]
+    assert "annotated.html" in notes[1] and "inner size" not in notes[1]
+    assert "inner size" in notes[2] and "4096 for the large model" in notes[2]

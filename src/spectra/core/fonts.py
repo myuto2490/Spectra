@@ -48,7 +48,7 @@ _TEXT_FONTS: ContextVar[frozenset[str]] = ContextVar("text_fonts", default=froze
 _MONO_FONT = re.compile(
     r"(mono|courier|consol|menlo|monaco|inconsolata|cousine|iosevka|anonymous.?pro|^hack(?![a-z])|"
     r"source.?code|fira.?code|cascadia.?code|code.?new.?roman|jetbrains|"
-    r"^cmtt|^sftt|^lmmono|^txtt|^t1xb?tt|^pcrr|^nimbusmon|typewriter|^lmtt)",
+    r"^cmtt|^sftt|^lmmono|^txtt|^t1xb?tt|^pcrr|^nimbusmon[ol]|typewriter|^lmtt)",
     re.IGNORECASE,
 )
 

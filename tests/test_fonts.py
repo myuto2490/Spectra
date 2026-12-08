@@ -112,3 +112,8 @@ def test_names_that_only_start_with_symbol_are_text(name):
     """"Symbolic…" のように小文字が続く名前は Adobe の Symbol ではない（英字をギリシャ文字に変えない）。"""
     assert not is_math_font(name)
     assert decode_symbol_font(name, "alpha") == "alpha"
+
+
+@pytest.mark.parametrize("name", ["NimbusMonetaSerif", "NimbusMonarch-Regular"])
+def test_names_that_only_start_like_nimbus_mono_are_not_mono(name):
+    assert not is_mono_font(name)

@@ -140,6 +140,27 @@ def test_settings_keep_every_value(old):
         assert getattr(again, name) == value, name
 
 
+# 設定の移行で、意図して値を変えるもの: {項目: {(移行前の schema, 移行前の値): 移行後の値}}。
+# 既定値を変える移行（schema を上げる）を足したら、ここに書く。利用者が自分で選んだ値（fixtures の値）は変えないこと
+INTENDED_SETTINGS_MIGRATIONS: dict[str, dict[tuple[int, object], object]] = {}
+
+
+@pytest.mark.parametrize(
+    ("name", "before", "after"),
+    [(n, k, v) for n, m in INTENDED_SETTINGS_MIGRATIONS.items() for k, v in m.items()] or [pytest.param("", (0, None), None, marks=pytest.mark.skip(reason="意図した移行はまだない"))],
+)
+def test_settings_intended_migrations(old, name, before, after):
+    """過去の版の既定値のままの設定は、新しい既定値に移る（利用者が選んだ値は test_settings_keep_every_value で守る）。"""
+    schema, value = before
+    if old["expected"]["settings"]["schema"] > schema:
+        pytest.skip("この fixture はもう移行後の schema")
+    path = old["tmp"] / "settings.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[name], raw["schema"] = value, schema
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert getattr(Settings.load(path), name) == after
+
+
 def test_translation_cache_is_still_used(old):
     """過去の版の訳文のキャッシュが、同じ設定の翻訳で今も当たる（版を足しても既存のキャッシュを引き継ぐ）。"""
     c = old["expected"]["cache"]

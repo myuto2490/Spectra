@@ -33,14 +33,13 @@ def test_unversioned_device_file_gets_the_version(tmp_path):
     assert json.loads(path.read_text(encoding="utf-8"))["fingerprint_version"] == 1
 
 
-def test_newer_fingerprint_keeps_the_device_id_and_file(tmp_path):
-    """知らない版の指紋は確かめられないので、別のパソコンとみなさず、ID をそのまま使い、ファイルも書き換えない。"""
+def test_newer_version_with_a_foreign_fingerprint_makes_a_new_id(tmp_path):
+    """知らない版でも "fingerprint" は今の書き方なので、合わなければ別のパソコンからのコピー。同じ ID を使うと、
+    2 台が同期フォルダの同じファイルを上書きし合うので、新しい ID を作る。"""
     path = tmp_path / "device.json"
     body = {"id": A, "name": default_name(A), "fingerprint": "f" * 64, "fingerprint_version": 2, "fingerprint2": "x"}
     path.write_text(json.dumps(body), encoding="utf-8")
-    before = path.read_bytes()
-    assert load_device(path).id == A
-    assert path.read_bytes() == before
+    assert load_device(path).id != A
 
 
 def test_newer_file_with_matching_fingerprint_is_not_rewritten(tmp_path):

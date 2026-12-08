@@ -8,7 +8,9 @@
 
 指紋の書き方には版（fingerprint_version）を付ける。書き方を変えるときは、"fingerprint" には今の書き方の値を書き続け、
 新しい書き方の値は別のキーに書いて版を上げる（版を下げたアプリでも同じパソコンと分かるように）。
-知らない版の device.json は、確かめられないので、ID をそのまま使い、書き換えない（同じパソコンが 2 台に見えないように）。
+知らない版の device.json は、"fingerprint" が合えば ID をそのまま使い、書き換えない（新しい版のキーを消さない）。
+合わなければ、これまでどおり新しい ID を作る（別のパソコンへのコピーで同じ ID を使うと、2 台が同期フォルダの同じファイルを
+上書きし合って編集が消える。逆に倒したときの害は、同じパソコンが 2 台に見えるだけで、データは失わない）。
 """
 
 from __future__ import annotations
@@ -80,10 +82,6 @@ def load_device(path: Path | None = None, name: str = "") -> DeviceInfo:
                 or version != FINGERPRINT_VERSION
             ):
                 _save(path, device_id)  # 以前の形の指紋と、以前の既定の名前（ホスト名）を書き直す
-            return DeviceInfo(device_id, custom or default_name(device_id))
-        if _valid_id(device_id) and newer:
-            # 新しい版の Spectra が、知らない書き方の指紋を書いた。確かめられないので、同じパソコンとみなして触らない
-            log.info("device file has a newer fingerprint version; keeping the device id")
             return DeviceInfo(device_id, custom or default_name(device_id))
         log.info("device file belongs to another machine; creating a new device id")
     except FileNotFoundError:

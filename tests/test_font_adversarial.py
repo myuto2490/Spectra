@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import random
+import re
 
 import pymupdf
 import pytest
@@ -325,3 +326,43 @@ def test_target_prose_in_misleading_font_is_translated(case, tmp_path):
 
     free, body = measure({"P": TARGET_TRANSLATE[case]}, build, case, tmp_path)
     assert free >= 0.9 and body >= 0.8
+
+
+# ---- 語の途中に記号を組むフォント（中身で数式とする規則に対する境界の例） ----------------------------
+
+_PLACEHOLDER_IN_WORD = re.compile(r"[A-Za-z]<x id=\"\d+\"/>[A-Za-z]")
+
+
+def minus_hyphen(key, w):
+    """複合語のハイフンを U+2212（Sm）で組む（"non−linear" のように、語の途中で空白なし）。"""
+    return [("B", w[:3]), (key, "−"), ("B", w[3:])] if len(w) > 5 and not w.endswith(".") else None
+
+
+def greek_and_accent():
+    """単独の μ・− と、語の途中の é を同じフォントで組む（記号の多い代替フォント）。"""
+    n = [0]
+
+    def pick(key, w):
+        n[0] += 1
+        if n[0] % 5 == 0 and len(w) > 4:
+            return [("B", w[:2]), (key, "é"), ("B", w[3:])]
+        if n[0] % 5 in (1, 2):
+            return [("B", w + " "), (key, "μ" if n[0] % 2 else "\u2212"), ("B", "m")]
+        return None
+
+    return pick
+
+
+@pytest.mark.parametrize("make", [lambda: minus_hyphen, greek_and_accent], ids=["minus-hyphen", "greek-and-accent"])
+def test_symbol_font_inside_words_does_not_split_words(make, tmp_path):
+    """記号・ギリシャ文字が多いフォントでも、語の途中（前後に英字が空白なしで続く）の字を保護しない。
+
+    保護すると、訳文に渡す文が "the<x id="0"/>refore" のように語の途中で切れる。
+    """
+    fonts = dict(BODY)
+    fonts["T"] = Font(b"ABCDEF+UnkSym", flags=4)
+    path = tmp_path / "doc.pdf"
+    path.write_bytes(build_pdf(fonts, split_doc(random.Random("w"), "T", make())))
+    res = analyze_document(pymupdf.open(path))
+    split = [m for seg in res.segments for m in _PLACEHOLDER_IN_WORD.findall(seg.source)]
+    assert not split, f"語の途中のプレースホルダ {len(split)} 個"

@@ -7,7 +7,14 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, replace
 
-from .fonts import base_name, decode_symbol_font, is_math_font, is_math_span, is_sans_font
+from .fonts import (
+    base_name,
+    decode_symbol_font,
+    is_math_font,
+    is_math_span,
+    is_named_math_font,
+    is_sans_font,
+)
 from .markup import BOLD_CLOSE, BOLD_OPEN, escape, placeholder, to_plain
 from .models import (
     LINE_ART_FONT,
@@ -240,7 +247,7 @@ def build_unit(decision: BlockDecision, page_width: float, body_font: str = "") 
     style = block_style(block, decision.kind, page_width)
     runs: dict[int, InlineRun] = {}
     markup = ""
-    has_math = any(is_math_font(s.font) for s in block.spans)
+    has_math = any(is_named_math_font(s.font) for s in block.spans)
     pending: list[_Piece] = []
 
     def flush() -> str:

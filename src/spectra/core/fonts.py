@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 _SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
@@ -68,6 +70,23 @@ def base_name(font: str) -> str:
 
 
 def is_math_font(font: str) -> bool:
+    """数式・記号のフォントか（名前、または文書の中での使われ方から）。"""
+    name = base_name(font)
+    if _ADV_NUMBERED.match(name):
+        return name not in _TEXT_FONTS.get()
+    profile = _PROFILE.get()
+    if profile is not None and name in profile.math:
+        return True
+    return _is_named_math_font(name)
+
+
+def is_named_math_font(font: str) -> bool:
+    """名前で数式・記号のフォントとわかるか（文書の中での使われ方は見ない）。
+
+    ブロックを「数式を含む」として、斜体の 1 文字や本文と別の系統の CMR まで数式とみなす判定（has_math）には、
+    これを使う。中身から数式としたフォント（その文書で "±" "=" だけを組む本文用のフォントなど）は、
+    そのフォントの文字だけを数式とし、同じブロックの本文の判定は変えない。
+    """
     name = base_name(font)
     if _ADV_NUMBERED.match(name):
         return name not in _TEXT_FONTS.get()
@@ -111,9 +130,13 @@ def text_fonts(names: frozenset[str]) -> Iterator[None]:
         _TEXT_FONTS.reset(token)
 
 
-@lru_cache(maxsize=1024)
 def is_mono_font(font: str) -> bool:
-    return bool(_MONO_FONT.search(base_name(font)))
+    return _is_named_mono_font(base_name(font))
+
+
+@lru_cache(maxsize=1024)
+def _is_named_mono_font(name: str) -> bool:
+    return bool(_MONO_FONT.search(name))
 
 
 @lru_cache(maxsize=1024)
@@ -177,3 +200,103 @@ def decode_symbol_font(font: str, text: str) -> str:
     if not name.startswith("symbol") or not text.isascii():
         return text
     return text.translate(_SYMBOL_MAP)
+
+
+# ---- 文書の中での使われ方による判定 ------------------------------------------------
+# 名前の一覧に無いフォントも、文書全体で組んでいる文字から判定する。根拠が強いときだけ名前の判定を変え、
+# 迷うときは名前の判定のまま（本文を誤って訳さなくしない）。判定は文書ごとで、解析の間だけ ContextVar に置く。
+
+
+@dataclass(frozen=True)
+class FontProfile:
+    """1 つの文書の、名前によらないフォントの判定。名前はサブセット接頭辞を除いたもの。"""
+
+    math: frozenset[str] = frozenset()  # 中身から数式・記号のフォントとしたもの
+    reasons: Mapping[str, str] = field(default_factory=dict)  # 判定の理由（フォント名と数だけ。本文は含めない）
+
+
+_PROFILE: ContextVar[FontProfile | None] = ContextVar("font_profile", default=None)
+
+
+@contextmanager
+def font_profile(profile: FontProfile) -> Iterator[None]:
+    """この中では、profile の判定を名前の判定に加える。外では名前だけで判定する。"""
+    token = _PROFILE.set(profile)
+    try:
+        yield
+    finally:
+        _PROFILE.reset(token)
+
+
+# 英字が 2 つ続くスパン（英単語、合字の "ff" "fi"、下付きの "tr"）を組むフォントは、語の一部を組むので数式としない
+_LETTER_RUN = re.compile(r"[A-Za-z]{2}")
+# 中身から数式とする条件（文書全体の、そのフォントのスパンについて）
+_MIN_SPANS = 5  # これより少ないフォントは、根拠が弱いので名前の判定のまま
+_MIN_SINGLE = 0.6  # 1 文字のスパンの割合
+_MIN_SYMBOLS = 5  # 数式の記号（ギリシャ文字・数学記号）の字数
+_MIN_SYMBOL_SHARE = 0.6  # 文字（空白を除く。句読点を含む）のうち、数式の記号の割合
+
+
+def _is_math_symbol(c: str) -> bool:
+    """数式の記号とみなす文字。ギリシャ文字（数式用を含む）・数学記号（Unicode の Sm）・数式用英数字。
+
+    私用領域（合字の ﬁ を割り当てるフォントがある）・制御文字・その他の記号（Zapf Dingbats の印・©・°）・
+    英字（語頭の飾り文字・スモールキャップ）・アクセント付きの字・数字（脚注の番号）・句読点は数えない。
+    """
+    o = ord(c)
+    return (
+        0x370 <= o <= 0x3FF
+        or 0x1D400 <= o <= 0x1D7FF
+        or c in _MATH_CHARS
+        or unicodedata.category(c) == "Sm"
+    )
+
+
+@dataclass
+class _Usage:
+    spans: int = 0
+    single: int = 0
+    symbols: int = 0
+    chars: int = 0
+    has_word: bool = False
+
+
+def build_font_profile(spans: Iterable[tuple[str, str]], body_font: str = "") -> FontProfile:
+    """spans（フォント名, 文字列）の並びから、文書のフォントの判定を作る。
+
+    数式とするのは、名前で数式でも番号名の Elsevier のフォントでもなく、本文のフォント（body_font）でもなく、
+    文書全体で英字の続き（英単語・合字の "ff"）を 1 つも組まず、1 文字のスパンが多く、組む文字（句読点を含む）の
+    多くが数式の記号のもの。句読点（"/" など）が多いフォントは、本文の URL などを組むことがあるので数式としない。
+    本文用の名前のフォントでも、その文書で "=" "+" などの演算子だけを組んでいれば数式とする。
+    """
+    usage: dict[str, _Usage] = defaultdict(_Usage)
+    body = base_name(body_font)
+    for font, text in spans:
+        name = base_name(font)
+        t = text.strip()
+        if not t or name == body or _ADV_NUMBERED.match(name) or _is_named_math_font(name):
+            continue
+        u = usage[name]
+        u.spans += 1
+        u.single += len(t) == 1
+        if not u.has_word and _LETTER_RUN.search(t):
+            u.has_word = True
+        for c in t:
+            if not c.isspace():
+                u.chars += 1
+                u.symbols += _is_math_symbol(c)
+    math: set[str] = set()
+    reasons: dict[str, str] = {}
+    for name, u in usage.items():
+        if (
+            u.spans >= _MIN_SPANS
+            and not u.has_word
+            and u.single >= u.spans * _MIN_SINGLE
+            and u.symbols >= _MIN_SYMBOLS
+            and u.symbols >= u.chars * _MIN_SYMBOL_SHARE
+        ):
+            math.add(name)
+            reasons[name] = (
+                f"content-math spans={u.spans} single={u.single} words=0 symbols={u.symbols}/{u.chars}"
+            )
+    return FontProfile(math=frozenset(math), reasons=reasons)

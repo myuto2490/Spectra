@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 
@@ -14,7 +15,14 @@ from .classify import (
     find_running_headers,
 )
 from .extract import TEXT_FLAGS, extract_blocks
-from .fonts import find_text_fonts, has_numbered_adv_fonts, is_math_font, text_fonts
+from .fonts import (
+    build_font_profile,
+    find_text_fonts,
+    font_profile,
+    has_numbered_adv_fonts,
+    is_math_font,
+    text_fonts,
+)
 from .models import (
     LINE_ART_CHAR,
     LINE_ART_FONT,
@@ -33,6 +41,7 @@ from .options import AnalysisOptions
 from .segment import build_segments
 
 ProgressFn = Callable[[int, int], None]
+log = logging.getLogger(__name__)
 
 
 def page_range(doc: pymupdf.Document, options: AnalysisOptions) -> range:
@@ -77,6 +86,24 @@ def _analyze(
     all_blocks = [b for bl in blocks.values() for b in bl]
     body_size = estimate_body_size(all_blocks)
     body_font = estimate_body_font(all_blocks)
+    # 抽出・本文の推定は名前だけで判定し、ブロックの判定からは、文書の中での使われ方による判定も加える
+    profile = build_font_profile(((s.font, s.text) for b in all_blocks for s in b.spans), body_font)
+    for name, reason in profile.reasons.items():
+        log.debug("font %s: %s", name, reason)
+    with font_profile(profile):
+        return _classify(doc, options, pages, blocks, body_size, body_font, progress, should_cancel)
+
+
+def _classify(
+    doc: pymupdf.Document,
+    options: AnalysisOptions,
+    pages: range,
+    blocks: dict[int, list],
+    body_size: float,
+    body_font: str,
+    progress: ProgressFn | None,
+    should_cancel: Callable[[], bool] | None,
+) -> DocumentAnalysis:
     classifier = DocumentClassifier(options, body_size, body_font)
     classifier.running_headers = find_running_headers(blocks)
     analyses: list[PageAnalysis] = []

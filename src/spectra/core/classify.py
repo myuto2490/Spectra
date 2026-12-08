@@ -20,7 +20,14 @@ from .extract import (
     find_table_rects,
     read_drawings,
 )
-from .fonts import base_name, is_math_font, is_math_span, is_mono_font, math_char_ratio
+from .fonts import (
+    base_name,
+    is_math_font,
+    is_math_span,
+    is_mono_font,
+    is_named_math_font,
+    math_char_ratio,
+)
 from .models import (
     BlockDecision,
     BlockKind,
@@ -186,7 +193,7 @@ class BlockStats:
         mono_parts: list[str] = []
         prose_parts: list[str] = []  # 等幅でない文字
         bold_chars = 0
-        has_math = self.has_math = any(is_math_font(s.font) for s in block.spans)
+        has_math = self.has_math = any(is_named_math_font(s.font) for s in block.spans)
         upright = 0  # 立体（斜体でない）の英字の数
         main_size = _main_size(block) if has_math else 0.0
         subscripts = _subscripts(block)

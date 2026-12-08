@@ -1,6 +1,7 @@
 """フォントの判定（名前の一覧と、文書の中での使われ方）を、作り物の PDF で確かめる。"""
 
 import pymupdf
+import pytest
 from pdf_factory import BODY, LOREM, write_paragraph, write_runs
 
 from spectra.core.analysis import analyze_document
@@ -42,3 +43,154 @@ def test_url_only_footnote_in_typewriter_stays_code():
     write_runs(page, x, 800.0, [("htm", "cobo", 8.0)])
     d = _find(analyze_document(doc), "example.org")
     assert not d.translate
+
+
+# ---- 文書の中での使われ方による数式の判定（FontProfile） -----------------------------------
+
+_OPS = ["=", "+", "<", "×", "±", "−", "≤", "=", "+", "α", "β", "="]
+
+
+def _profile(spans, body="Times-Roman"):
+    from spectra.core.fonts import build_font_profile
+
+    return build_font_profile(spans, body)
+
+
+def _prose(font="Times-Roman"):
+    return [(font, w) for w in ("The", "model", "fits", "the", "observed", "spectrum", "well")]
+
+
+def test_unknown_font_that_sets_only_operators_is_math_in_that_document():
+    from spectra.core.fonts import font_profile, is_math_font
+
+    profile = _profile(_prose() + [("ABCDEF+Qzqop", c) for c in _OPS])
+    assert profile.math == {"Qzqop"}
+    assert not any(c in profile.reasons["Qzqop"] for c in "<×±−≤αβ")  # 理由は数だけ（文字を含めない）
+    assert not is_math_font("Qzqop")  # 文書の外（解析の外）では名前だけで判定する
+    with font_profile(profile):
+        assert is_math_font("XYZABC+Qzqop")
+    assert not is_math_font("Qzqop")
+
+
+def test_text_font_name_that_sets_only_operators_is_math_in_that_document():
+    """本文用の名前（TimesNewRoman,Bold）でも、その文書で演算子だけを組んでいれば数式。"""
+    profile = _profile(_prose() + [("TimesNewRoman,Bold", c) for c in _OPS])
+    assert profile.math == {"TimesNewRoman,Bold"}
+
+
+def test_body_font_is_never_math_by_content():
+    profile = _profile([("Qzqbody", c) for c in _OPS], body="Qzqbody")
+    assert not profile.math
+
+
+
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        pytest.param(["ff", "fi", "ffi", "fl", "ff", "fi"], id="ligatures"),  # 語の途中の合字
+        pytest.param(["", "", "", "", "", ""], id="pua-ligatures"),
+        pytest.param(["é", "ü", "ç", "é", "ñ", "à"], id="accented-letters"),
+        pytest.param([",", ".", "/", ";", ":", "/", "(", ")"], id="punctuation"),
+        pytest.param(["/", "/", "∼", "/", "°", "/", "∼", "/"], id="mostly-slashes"),  # 本文の URL の "/"
+        pytest.param(["T", "A", "W", "I", "O", "S"], id="drop-caps-small-caps"),
+        pytest.param(["1", "2", "3", "4", "5", "6"], id="footnote-numbers"),
+        pytest.param(["●", "✓", "■", "◆", "●", "✓"], id="dingbats"),
+        pytest.param(["\x03", "\x01", "\x03", "\x02", "\x01", "\x03"], id="control-chars"),
+        pytest.param(["=", "+", "α", "≤"], id="too-few-spans"),
+        pytest.param(["=", "+", "α", "≤", "−", "word"], id="sets-a-word"),
+        pytest.param(["CO", "=", "+", "α", "≤", "−"], id="two-letter-run"),
+        pytest.param(["= x + y", "≤ z w", "α β", "+ − ×", "= a", "≤ b"], id="few-single-spans"),
+    ],
+)
+def test_fonts_that_are_not_math_by_content(texts):
+    """語の一部・句読点・飾り文字・数字・印だけのフォントや、根拠が弱いフォントは、名前の判定のまま。"""
+    profile = _profile(_prose() + [("Qzqaux", t) for t in texts])
+    assert not profile.math
+
+
+def test_named_math_fonts_are_unchanged_by_content():
+    """名前で数式のフォントは、英単語を組んでいても、この判定では本文に戻さない。番号名の Adv も対象外。"""
+    from spectra.core.fonts import font_profile, is_math_font
+
+    profile = _profile(_prose("CMMI10") + [("AdvP4C4E74", c) for c in _OPS])
+    assert not profile.math
+    with font_profile(profile):
+        assert is_math_font("CMMI10")
+
+
+def test_math_by_content_does_not_turn_the_block_into_math():
+    """中身から数式としたフォントの文字だけを数式とし、同じブロックの本文（CMR など）の判定は変えない。"""
+    from spectra.core.classify import BlockStats
+    from spectra.core.fonts import font_profile, is_named_math_font
+
+    line = _line(
+        *[_span(w, "CMR12", 12.0, 50 + 40 * i, 85 + 40 * i, 100) for i, w in enumerate(["Contour", "levels", "are", "0,"])],
+        _span("±", "SFRM1200", 12.0, 210, 218, 100),
+        _span("0.5,", "CMR12", 12.0, 220, 240, 100),
+        _span("and", "CMR12", 12.0, 245, 265, 100),
+    )
+    block = _block(line)
+    profile = _profile([("SFRM1200", c) for c in ["±"] * 9] + _prose("NotoSansJP"), body="NotoSansJP")
+    assert profile.math == {"SFRM1200"}
+    assert not is_named_math_font("SFRM1200")
+    with font_profile(profile):
+        st = BlockStats(block, "NotoSansJP")
+    assert not st.has_math
+    assert st.math_chars == 1
+    assert st.words >= 3
+
+
+def _span(text, font, size, x0, x1, base):
+    from spectra.core.models import Span
+
+    return Span(text, font, size, 0, 0, (x0, base - size * 0.75, x1, base + size * 0.25), (x0, base))
+
+
+def _line(*spans):
+    from spectra.core.models import Line, rect_union
+
+    bbox = spans[0].bbox
+    for s in spans[1:]:
+        bbox = rect_union(bbox, s.bbox)
+    return Line(list(spans), bbox)
+
+
+def _block(*lines):
+    from spectra.core.models import TextBlock, rect_union
+
+    bbox = lines[0].bbox
+    for ln in lines[1:]:
+        bbox = rect_union(bbox, ln.bbox)
+    return TextBlock(0, 0, bbox, list(lines))
+
+
+def _rename_font(doc: pymupdf.Document, page_no: int, fontname: str, new_name: str) -> pymupdf.Document:
+    for xref, _ext, _type, _base, name, _enc in doc.get_page_fonts(page_no):
+        if name == fontname:
+            doc.xref_set_key(xref, "BaseFont", "/" + new_name)
+    return pymupdf.open("pdf", doc.tobytes())
+
+
+def test_operators_in_an_unknown_font_are_protected_in_the_paragraph():
+    """名前の一覧に無いフォントで組んだ演算子は、訳文に文字として渡さず、元の字形のまま残す（本文は訳す）。"""
+    from pdf_factory import SIZE
+
+    doc = pymupdf.open()
+    page = _body_page(doc)
+    y = 500.0
+    for k in range(6):
+        x = write_runs(page, 56.0, y, [(f"the ratio of flux {k} ", BODY, SIZE)])
+        x = write_runs(page, x, y, [("<", "hebo", SIZE)])
+        x = write_runs(page, x, y, [(" the limit and ", BODY, SIZE)])
+        x = write_runs(page, x, y, [("=", "hebo", SIZE)])
+        write_runs(page, x, y, [(" the noise in each channel of the receiver", BODY, SIZE)])
+        y += 12.0
+    doc = _rename_font(doc, 0, "hebo", "Qzqop-Bold")
+    analysis = analyze_document(doc)
+    d = _find(analysis, "the ratio of flux 0")
+    assert d.translate
+    source = next(s.source for s in analysis.segments if "the ratio of flux 0" in s.source)
+    assert "&lt;" not in source and "=" not in source.replace('id="', "")
+    assert "<x id=" in source

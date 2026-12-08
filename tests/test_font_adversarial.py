@@ -3,8 +3,8 @@
 - 退行の検出（REGRESSION）: 本文のフォントは、名前・属性が数式や記号に似ていても訳す。数式の断片を含む段落も訳す。
   実際の論文では、本文のフォントの多くに FontDescriptor の Symbolic フラグが立っている。また、合字・句読点・
   アクセント付きの字・語頭の 1 字だけを組む補助のフォント（英単語を作らない、1 字のスパンばかり）も本文の一部。
-- 目標（TARGET）: 見たことのない名前の数式・記号・等幅のフォントを、名前に頼らず見分ける。v0.5.1 では満たさない
-  ものは xfail（strict でない）にして、実装が満たしたら XPASS で分かるようにする。
+- 目標（TARGET）: 見たことのない名前の数式・記号・等幅のフォントを、名前に頼らず見分ける。まだ満たさないものは
+  xfail（strict でない）にして、実装が満たしたら XPASS で分かるようにする（満たしたものは _targets でふつうのテストに）。
 """
 
 from __future__ import annotations
@@ -298,8 +298,16 @@ TARGET_PROTECT = {
 }
 
 
-@pytest.mark.xfail(strict=False, reason="目標: v0.5.1 は名前だけで判定するため満たさない")
-@pytest.mark.parametrize("case", sorted(TARGET_PROTECT))
+def _targets(cases: dict, achieved: set[str], reason: str) -> list:
+    """実装が満たした目標はふつうのテストに、まだのものは xfail（strict でない）にする。"""
+    mark = pytest.mark.xfail(strict=False, reason=reason)
+    return [pytest.param(c, marks=() if c in achieved else (mark,)) for c in sorted(cases)]
+
+
+@pytest.mark.parametrize(
+    "case",
+    _targets(TARGET_PROTECT, {"rmtmi-letters", "tex-matha-letters"}, "目標: 名前の手がかりの無い数式・コードのフォント"),
+)
 def test_target_unknown_math_or_code_font_is_protected(case, tmp_path):
     font, tokens = TARGET_PROTECT[case]
     free, body = measure({"T": font}, lambda r: inline_doc(r, "T", tokens), case, tmp_path)
@@ -315,8 +323,10 @@ TARGET_TRANSLATE = {
 }
 
 
-@pytest.mark.xfail(strict=False, reason="目標: v0.5.1 は名前（Symbol・*Math）や Type3 の描画で本文を落とす")
-@pytest.mark.parametrize("case", sorted(TARGET_TRANSLATE))
+@pytest.mark.parametrize(
+    "case",
+    _targets(TARGET_TRANSLATE, {"stix-two-math-prose", "symbola-prose"}, "目標: 名前（Symbol）や Type3 の描画で本文を落とす"),
+)
 def test_target_prose_in_misleading_font_is_translated(case, tmp_path):
     def build(rng):
         pages = prose_doc(rng, "P")

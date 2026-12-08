@@ -148,3 +148,24 @@ def test_backup_restores_with_restore_backup(root, monkeypatch):
     Library(root).close()
     restore_backup(migration_backup_dir(root), root)
     assert _user_version(root / DB_NAME) == len(MIGRATIONS)
+
+
+def test_backup_of_an_unfinished_migration_is_kept_until_it_succeeds(root, monkeypatch):
+    """移行が途中で失敗したら、成功するまで最初のバックアップを残し、成功したら次の移行では新しく取る。"""
+    from spectra.library.store import MIGRATION_PENDING, migration_backup_dir
+
+    folder = migration_backup_dir(root)
+    monkeypatch.setattr("spectra.library.store.MIGRATIONS", [*MIGRATIONS, NEXT])
+    monkeypatch.setattr("spectra.library.store.STATE_MIGRATIONS", [*STATE_MIGRATIONS, "SELECT * FROM state.no_such_table"])
+    for _ in range(2):
+        with pytest.raises(LibraryError):
+            Library(root)
+        assert (folder / MIGRATION_PENDING).is_file()
+        assert _user_version(folder / DB_NAME) == len(MIGRATIONS)  # 途中まで移行した DB で上書きしない
+    monkeypatch.setattr("spectra.library.store.STATE_MIGRATIONS", [*STATE_MIGRATIONS, "CREATE TABLE state.x (v)"])
+    Library(root).close()
+    assert not (folder / MIGRATION_PENDING).exists()
+    assert _user_version(folder / DB_NAME) == len(MIGRATIONS)
+    monkeypatch.setattr("spectra.library.store.MIGRATIONS", [*MIGRATIONS, NEXT, "ALTER TABLE papers ADD COLUMN y TEXT"])
+    Library(root).close()
+    assert _user_version(folder / DB_NAME) == len(MIGRATIONS) + 1  # 次の移行では、新しく取り直す

@@ -49,6 +49,7 @@ STATE_DB_NAME = "state.sqlite3"
 TRASH_DAYS = 30
 MIGRATION_BACKUP_NAME = "before-migration"  # library-backups/ の中の、移行の前のバックアップ（直近 1 世代）
 RESTORE_README = "README.txt"
+MIGRATION_PENDING = "migration-pending"  # バックアップの中の印。移行が全部終わるまで残し、その間はバックアップを作り直さない
 
 # 1 要素が 1 バージョン。PRAGMA user_version に適用済みの数を記録し、足りない分を順に流す。
 # 既存の要素は書き換えず、変更は末尾に追加すること。
@@ -177,6 +178,8 @@ class Library:
                     else f"ライブラリのフォルダ（{self.root}）に書き込めるかを確かめてください。"
                 )
                 raise LibraryError("ライブラリを新しい形式に更新できませんでした。", hint=hint) from e
+            # 移行が全部終わったので、次の移行では新しくバックアップを取ってよい
+            (migration_backup_dir(self.root) / MIGRATION_PENDING).unlink(missing_ok=True)
             self._db.execute(NOTES_TABLE)
             self._db.execute(ANNOTATIONS_TABLE)
             self._db.execute(ANNOTATIONS_INDEX)
@@ -214,23 +217,36 @@ class Library:
         """移行が走るときだけ、その前に DB を library-backups/before-migration/ に写す（直近 1 世代。PDF は写さない）。
 
         新しいライブラリ（まだ何も入っていない版 0）と、移行がないときは何もしない。写せなければ、何も変えずに止まる。
+        前の移行が途中で失敗したまま（印 MIGRATION_PENDING が残っている）なら、作り直さずにそのバックアップを使う
+        （途中まで移行した DB で上書きすると、移行の前の内容を取り戻せなくなる）。
         """
         main, state = self._version("main"), self._version("state")
         if main == 0 or (main >= len(MIGRATIONS) and state >= len(STATE_MIGRATIONS)):
             return None
         folder = migration_backup_dir(self.root)
+        if (folder / MIGRATION_PENDING).is_file() and (folder / DB_NAME).is_file():
+            log.info("keeping the backup of an unfinished migration")
+            return folder
         tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
         try:
             shutil.rmtree(tmp, ignore_errors=True)
             self.backup_to(tmp)
             (tmp / RESTORE_README).write_text(_restore_readme(self.root, main, state), encoding="utf-8")
-            # 前の世代は、新しい写しが揃ってから入れ替える（途中で失敗しても、前の世代が残る）
+            (tmp / MIGRATION_PENDING).write_text("", encoding="utf-8")
+            # 前の世代は、新しい写しが揃ってから入れ替える（途中で失敗したら、前の世代を元の名前に戻す）
             shutil.rmtree(old, ignore_errors=True)
-            if folder.exists():
+            moved = folder.exists()
+            if moved:
                 folder.rename(old)
-            tmp.rename(folder)
+            try:
+                tmp.rename(folder)
+            except OSError:
+                if moved and not folder.exists():
+                    old.rename(folder)
+                raise
             shutil.rmtree(old, ignore_errors=True)
         except (OSError, sqlite3.Error) as e:
+            shutil.rmtree(tmp, ignore_errors=True)
             log.exception("backup before migration failed")
             self._db.close()
             raise LibraryError(

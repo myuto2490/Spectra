@@ -191,7 +191,7 @@ class ExportDialog(QDialog):
         buttons.addStretch(1)
         cancel = button("キャンセル")
         cancel.clicked.connect(self.reject)
-        self.ok = button("PDF出力…", primary=True)
+        self.ok = button("PDF出力", primary=True)
         self.ok.clicked.connect(self.accept)
         buttons.addWidget(cancel)
         buttons.addWidget(self.ok)

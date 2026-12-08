@@ -1,5 +1,7 @@
 """段落中の分数の横線が分子・分母の文字より長くても、数式と一緒に移す（元の位置に取り消し線のように残さない）。"""
 
+from collections import defaultdict
+
 import pymupdf
 
 from spectra.core.layout import PlacedRun
@@ -19,6 +21,7 @@ def _renderer_with_bar(extra=()):
     r = Renderer.__new__(Renderer)
     r.doc = doc
     r._extent = {}
+    r._run_lines = defaultdict(list)
     piece = InlinePiece("hc", 0.7, 0.3, True, False, 0, True, 0.0)
     run = InlineRun((piece,), width_ratio=2.8, page=0, bbox=RUN_BOX, origin=(181.0, 375.0), base_size=9.96)
     return r, run, PlacedRun(0, 0, 300.0, 500.0, 1.0)
@@ -31,6 +34,9 @@ def test_a_fraction_bar_slightly_wider_than_the_formula_moves_with_it():
     box = r._extent[id(run)]
     assert box[2] >= 210.4 and box[0] == RUN_BOX[0]  # 切り抜きは横線まで広がる（左右だけ）
     assert box[1] == RUN_BOX[1] and box[3] == RUN_BOX[3]
+    # 横線の範囲を覚えておき、切り抜きの上下を狭めるときも横線を切らない
+    (bar,) = r._run_lines[id(run)]
+    assert bar[1] <= 372.0 <= bar[3]
 
 
 def test_lines_far_from_the_formula_are_not_taken():

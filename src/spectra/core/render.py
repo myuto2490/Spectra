@@ -242,6 +242,9 @@ class Renderer:
         self._trial: pymupdf.Document | None = None  # 記号を貼れるかを試すための文書
         # 段落中の数式を移すときの切り抜きの範囲（文字の範囲より長い分数の横線などを含めたもの）
         self._extent: dict[int, Rect] = {}
+        # 段落中の数式に付随する線（分数の横線・根号の上線など）の範囲。切り抜きの上下を決めるのに使う
+        self._run_lines: dict[int, list[Rect]] = defaultdict(list)
+        self._source_glyphs: dict[int, list[tuple[str, tuple[float, float], Rect]]] = {}
 
     def geometry(self, pno: int) -> PageGeometry:
         if pno not in self._geo:
@@ -564,6 +567,72 @@ class Renderer:
             stamps[pno] = (stamp_doc, sp.number)
         return stamps
 
+    def _clip_box(self, run: InlineRun) -> Rect:
+        """段落中の数式を移すときの切り抜きの範囲。
+
+        文字の範囲（字形の枠）は、大きな括弧などで原文の隣の行まで伸びることがあり、そのまま切り抜くと
+        隣の行の字も一緒に移って訳文に重なる。上下だけ、数式の字形の実際の輪郭と付随する線の範囲まで狭める。
+        字形の輪郭を調べられないとき（スキャンしたページなど）は狭めない。
+        """
+        box = self._extent.get(id(run), run.bbox)
+        if box is None or run.page is None or self.source is None or self.scanned(run.page):
+            return box  # type: ignore[return-value]
+        ink = [*self._run_glyph_boxes(run), *self._run_lines.get(id(run), ())]
+        if not ink:
+            return box
+        pad = 0.5
+        y0 = max(box[1], min(r[1] for r in ink) - pad)
+        y1 = min(box[3], max(r[3] for r in ink) + pad)
+        return (box[0], y0, box[2], y1) if y1 > y0 else box
+
+    def _run_glyph_boxes(self, run: InlineRun) -> list[Rect]:
+        """数式を構成するスパンの字形の実際の範囲。
+
+        スパンは、文字列・左端・ベースラインの位置が要素と一致するものに限る（同じ字が別の行の同じ位置にあっても取り違えない）。
+        """
+        if run.origin is None or run.base_size is None or run.bbox is None:
+            return []
+        if run.page not in self._source_glyphs:
+            self._source_glyphs[run.page] = self._glyph_spans(run.page)  # type: ignore[index]
+        visible = [p for p in run.pieces if p.text.strip()]
+        if not visible or any(p.dx_ratio is None for p in visible):
+            return []
+        x0, base = run.origin
+        size = run.base_size
+        pieces = [(p.text.strip(), x0 + p.dx_ratio * size, base - p.rise_ratio * size) for p in visible]  # type: ignore[operator]
+        bx0, by0, bx1, by1 = run.bbox
+        boxes: list[Rect] = []
+        matched: set[int] = set()
+        for text, (left, y), ink in self._source_glyphs[run.page]:  # type: ignore[index]
+            cx, cy = (ink[0] + ink[2]) / 2, (ink[1] + ink[3]) / 2
+            if not (bx0 - 1 <= cx <= bx1 + 1 and by0 - 1 <= cy <= by1 + 1):
+                continue
+            hits = {i for i, (t, px, py) in enumerate(pieces) if text == t and abs(left - px) < 0.6 and abs(y - py) < 1.0}
+            if hits:
+                matched |= hits
+                boxes.append(ink)
+        # 対応の取れない要素が 1 つでもあれば、その字形の範囲が分からないので狭めない（数式を欠けさせない）
+        return boxes if len(matched) == len(pieces) else []
+
+    def _glyph_spans(self, pno: int) -> list[tuple[str, tuple[float, float], Rect]]:
+        """元のページのスパンごとの (文字列, 始点（左端とベースライン）, 字形の実際の範囲)。"""
+        out: list[tuple[str, tuple[float, float], Rect]] = []
+        try:
+            raw = self.source[pno].get_text("rawdict", flags=TEXT_FLAGS | pymupdf.TEXT_ACCURATE_BBOXES)  # type: ignore[index]
+        except Exception:
+            return out
+        for b in raw.get("blocks", ()):
+            for ln in b.get("lines", ()):
+                for s in ln.get("spans", ()):
+                    chars = [c for c in s.get("chars", ()) if c["c"].strip()]
+                    if not chars:
+                        continue
+                    text = "".join(c["c"] for c in s["chars"]).strip()
+                    boxes = [c["bbox"] for c in chars]
+                    ink = (min(r[0] for r in boxes), min(r[1] for r in boxes), max(r[2] for r in boxes), max(r[3] for r in boxes))
+                    out.append((text, tuple(s["chars"][0]["origin"]), ink))
+        return out
+
     def _transplant(
         self, page: pymupdf.Page, run: InlineRun, pr: PlacedRun, stamps: dict[int, tuple[pymupdf.Document, int]]
     ) -> None:
@@ -572,7 +641,7 @@ class Renderer:
         字形・分数の線・根号のほか、文字コードの対応が分からない記号（Δ など）も正しく再現できる。
         配置した部分の外側は切り抜かれ、文字の抽出にも含まれない。
         """
-        box = self._extent.get(id(run), run.bbox)
+        box = self._clip_box(run)
         target = pymupdf.Rect(_run_target(run, pr, box))  # type: ignore[arg-type]
         if target.is_empty:
             return
@@ -625,6 +694,8 @@ class Renderer:
                         continue
                     taken.add(i)
                     found.append(({**d, "_page": pno}, run, pr))
+                    half = (d.get("width") or 1.0) / 2
+                    self._run_lines[id(run)].append((r[0] - half, r[1] - half, r[2] + half, r[3] + half))
                     if bar and (r[0] < run.bbox[0] or r[2] > run.bbox[2]):  # type: ignore[index]
                         # 移すときの切り抜きを、文字の範囲からはみ出した横線の端まで広げる（左右だけ）
                         w = (d.get("width") or 1.0) / 2

@@ -117,3 +117,21 @@ def test_names_that_only_start_with_symbol_are_text(name):
 @pytest.mark.parametrize("name", ["NimbusMonetaSerif", "NimbusMonarch-Regular"])
 def test_names_that_only_start_like_nimbus_mono_are_not_mono(name):
     assert not is_mono_font(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["RMTMillerText", "RBLMIght", "BLEXSans", "Blex", "TeX-mathalpha", "MarVoSymbols", "rmtmi"]
+)
+def test_names_that_only_share_a_prefix_with_new_math_fonts_are_text(name):
+    """名前を足した数式フォントと前の部分だけが同じ名前（"RMTMillerText"）は、本文用の別のフォント。"""
+    assert not is_math_font(name)
+
+
+@pytest.mark.parametrize("name", ["T1XTTutorialSerif", "t1xttutorial", "NimbusMonetaSerif"])
+def test_names_that_only_share_a_prefix_with_new_mono_fonts_are_not_mono(name):
+    assert not is_mono_font(name)
+
+
+@pytest.mark.parametrize("name", ["T1XTT", "t1xtt", "NimbusMonL-Regu", "NimbusMonoPS-Regular"])
+def test_new_mono_font_names_still_match(name):
+    assert is_mono_font(name)

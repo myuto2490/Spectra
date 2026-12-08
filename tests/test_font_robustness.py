@@ -15,6 +15,8 @@ _PROSE = (
     "Independent measurements confirm a gradual change in temperature.",
     "These results explain why the measured brightness varies over time.",
 )
+_INLINE_LEAD = "The model compares the value "
+_INLINE_TAIL = " with an independent estimate from the detector."
 
 
 def _font_data(name, chars="", *, fixed=False):
@@ -51,26 +53,33 @@ def _font_data(name, chars="", *, fixed=False):
 
 
 def _insert_font(page, name, chars="", *, fixed=False, descriptor_flags=None):
-    xref = page.insert_font(fontname=name, fontbuffer=_font_data(name, chars, fixed=fixed))
+    data = _font_data(name, chars, fixed=fixed)
+    xref = page.insert_font(fontname=name, fontbuffer=data)
     if descriptor_flags is not None:
         doc = page.parent
         descendant = int(doc.xref_get_key(xref, "DescendantFonts")[1].strip("[] ").split()[0])
         descriptor = int(doc.xref_get_key(descendant, "FontDescriptor")[1].split()[0])
         doc.xref_set_key(descriptor, "Flags", str(descriptor_flags))
+    return data
 
 
-def _prose(page, fontname):
-    for i, line in enumerate(_PROSE):
+def _prose(page, fontname, lines=_PROSE):
+    for i, line in enumerate(lines):
         page.insert_text((48, 96 + i * 14), line, fontname=fontname, fontsize=11)
 
 
-def _inline(page, symbols, fontname):
+def _inline(page, symbols, fontname, font_data=None):
     y = 250
-    start = "The model compares the value "
-    page.insert_text((48, y), start, fontname="tiro", fontsize=11)
-    x = 48 + pymupdf.get_text_length(start, fontname="tiro", fontsize=11)
+    page.insert_text((48, y), _INLINE_LEAD, fontname="tiro", fontsize=11)
+    x = 48 + pymupdf.get_text_length(_INLINE_LEAD, fontname="tiro", fontsize=11)
     page.insert_text((x, y), symbols, fontname=fontname, fontsize=11)
-    page.insert_text((x + 26, y), "with an independent estimate from the detector.", fontname="tiro", fontsize=11)
+    tail = _INLINE_TAIL
+    width = 26
+    if font_data is None:
+        tail = tail.lstrip()
+    else:
+        width = pymupdf.Font(fontbuffer=font_data).text_length(symbols, fontsize=11)
+    page.insert_text((x + width, y), tail, fontname="tiro", fontsize=11)
 
 
 def _assert_prose_is_translated(analysis):
@@ -79,15 +88,23 @@ def _assert_prose_is_translated(analysis):
 
 
 def _assert_original_inline_glyphs(analysis, symbols):
-    segment = next(s for s in analysis.segments if "The model compares the value" in s.source)
-    assert "with an independent estimate" in segment.source
+    segment = _inline_segment(analysis)
     assert symbols not in segment.source
     assert symbols in "".join(run.text for run in segment.runs.values())
 
 
-@pytest.mark.parametrize("name", ["Times-Roman", "CMR10", "Arial", "UnlistedPressSerif"])
+def _inline_segment(analysis):
+    segment = next(s for s in analysis.segments if _INLINE_LEAD in s.source)
+    assert _INLINE_TAIL.strip() in segment.source
+    return segment
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Times-Roman", "CMR10", "Arial", "UnlistedPressSerif", "AtlasMath-Regular", "AtlasSymbol-Regular"],
+)
 def test_ordinary_prose_is_translated(name):
-    """仕様 2。既知の本文書体も未知の書体も、英語の段落を訳す。"""
+    """仕様 2。既知・未知の本文書体や名前に Math/Symbol がある本文書体で段落を訳す。"""
     with pymupdf.open() as doc:
         page = doc.new_page()
         _insert_font(page, name)
@@ -206,3 +223,75 @@ def test_symbolic_descriptor_does_not_hide_readable_prose():
         _prose(page, name)
         with pymupdf.open("pdf", doc.tobytes()) as pdf:
             _assert_prose_is_translated(analyze_document(pdf))
+
+
+@pytest.mark.parametrize(
+    "glyphs",
+    [
+        pytest.param("αβ∑√∞∫", id="greek-and-operators"),
+        pytest.param("\ue101\ue102\ue103\ue104\ue105\ue106", id="private-use"),
+    ],
+)
+def test_long_symbol_spans_are_protected(glyphs):
+    """仕様 1。未知名の長い記号列を保持し、前後の英語を訳す。"""
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        _prose(page, "tiro")
+        name = "VeyraRegular"
+        data = _insert_font(page, name, glyphs)
+        _inline(page, glyphs, name, data)
+        with pymupdf.open("pdf", doc.tobytes()) as pdf:
+            assert [s["text"].strip() for s in _raw_spans(pdf[0]) if s["font"] == name] == [glyphs]
+            _assert_original_inline_glyphs(analyze_document(pdf), glyphs)
+
+
+def test_prose_on_another_page_overrides_legacy_math_name():
+    """仕様 2。別ページの本文が同じ書体だと分かれば、インラインの単語も訳す。"""
+    name = "STIXPublisherMath"
+    word = "temperature"
+    later_prose = (
+        "The second experiment followed the same preparation procedure.",
+        "Every sample remained sealed until the chamber reached equilibrium.",
+        "We compared the resulting measurements against the reference values.",
+    )
+    with pymupdf.open() as doc:
+        first = doc.new_page()
+        _prose(first, "tiro")
+        data = _insert_font(first, name)
+        _inline(first, word, name, data)
+        second = doc.new_page()
+        second.insert_font(fontname=name, fontbuffer=data)
+        _prose(second, name, later_prose)
+        with pymupdf.open("pdf", doc.tobytes()) as pdf:
+            (first_font,) = [f[0] for f in pdf[0].get_fonts() if f[4] == name]
+            (second_font,) = [f[0] for f in pdf[1].get_fonts() if f[4] == name]
+            assert first_font == second_font
+            assert [s["text"].strip() for s in _raw_spans(pdf[0]) if s["font"] == name] == [word]
+            analysis = analyze_document(pdf)
+            assert word in _inline_segment(analysis).source
+            for line in later_prose:
+                assert any(line in s.source for s in analysis.segments), line
+
+
+@pytest.mark.parametrize(
+    ("name", "keep_original"),
+    [
+        pytest.param("VeyraReading", False, id="ordinary"),
+        pytest.param("STIXPublisherMath", True, id="named-math"),
+    ],
+)
+def test_weak_evidence_keeps_legacy_inline_decision(name, keep_original):
+    """仕様 3。インラインに英単語が一つだけなら、既存の本文・数式判定を保つ。"""
+    word = "temperature"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        _prose(page, "tiro")
+        data = _insert_font(page, name)
+        _inline(page, word, name, data)
+        with pymupdf.open("pdf", doc.tobytes()) as pdf:
+            assert [s["text"].strip() for s in _raw_spans(pdf[0]) if s["font"] == name] == [word]
+            analysis = analyze_document(pdf)
+            if keep_original:
+                _assert_original_inline_glyphs(analysis, word)
+            else:
+                assert word in _inline_segment(analysis).source

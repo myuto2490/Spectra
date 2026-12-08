@@ -291,11 +291,15 @@ def mark_figure_and_table_text(pa: PageAnalysis, page: pymupdf.Page) -> None:
 
 
 def _hrule(d: dict) -> tuple[float, float, float] | None:
-    """横線なら (左端, 右端, 高さの位置)。線（太さのある直線）と、細い塗りの四角を横線とみなす。"""
+    """横線なら (左端, 右端, 高さの位置)。線（太さのある直線）と、細い塗りの四角を横線とみなす。
+
+    細い四角を塗りと線の両方で描く（type "fs"）文書もある（AAS の論文の表の罫線）ので、塗りの四角と同じに扱う。
+    """
     x0, y0, x1, y1 = d["rect"]
     if x1 - x0 < 20:
         return None
-    if d.get("type") == "s" and y1 - y0 < 0.5 or d.get("type") == "f" and y1 - y0 < 1.5:
+    kind = d.get("type")
+    if kind == "s" and y1 - y0 < 0.5 or kind in ("f", "fs") and y1 - y0 < 1.5:
         return (x0, x1, (y0 + y1) / 2)
     return None
 

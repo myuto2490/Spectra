@@ -709,6 +709,36 @@ def _elsevier_table_page(caption_first_line, caption_second_line):
     return pymupdf.open("pdf", doc.tobytes())
 
 
+def _aas_table_page() -> pymupdf.Document:
+    """AAS の論文の表: 見出しの下に、細い四角を塗りと線の両方で描いた（type "fs"）罫線。列の見出しは 1 行にまとまる。"""
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    for i in range(6):
+        page.insert_text(
+            (60, 100 + i * 12), "The winds of Titan were measured with infrared heterodyne spectroscopy.", fontname="tiro", fontsize=10
+        )
+    page.insert_text((150, 200), "Table 5", fontname="tiro", fontsize=8)
+    page.insert_text((90, 210), "Results of the simultaneous fits for two latitude bands", fontname="tiro", fontsize=8)
+    for y in (216, 232, 280):
+        page.draw_rect((60, y, 300, y + 0.4), color=(0, 0, 0), fill=(0, 0, 0), width=0.05)
+    page.insert_text((62, 228), "Parameter", fontname="tiro", fontsize=8)
+    page.insert_text((150, 228), "Retrieved values", fontname="tiro", fontsize=8)
+    # 値の列は見出しの下に中央揃え（見出しと左端が揃わない）。行は見出しの下の罫線から 1 行ほど離れる
+    for i, (name, value) in enumerate([("H2S below cloud", "0.3 x 10-4"), ("NH3 below cloud", "2.5 x 10-4"), ("CH4", "2.7 x 10-7")]):
+        page.insert_text((62, 248 + i * 11), name, fontname="tiro", fontsize=8)
+        page.insert_text((165, 248 + i * 11), value, fontname="tiro", fontsize=8)
+    return pymupdf.open("pdf", doc.tobytes())
+
+
+def test_column_headers_between_fill_and_stroke_rules_are_not_joined_and_translated():
+    """罫線が塗りと線の両方で描かれた表でも、複数の列の見出しを 1 つにまとめた行は訳さない（訳すと列がつながる）。"""
+    a = analyze_document(_aas_table_page())
+    header = _find(a, "Retrieved values")
+    assert "Parameter" in header.block.text  # 抽出で 1 行にまとまっている
+    assert header.skip == SkipReason.TABLE
+    assert _find(a, "Results of the simultaneous").translate  # 表の題名は訳す
+
+
 def test_table_caption_without_delimiter_or_bold_name_is_translated():
     # "Table 1" の後に区切り記号が無く、ラベルのフォント名に Bold が無い（Elsevier の Planetary and Space Science など）
     a = analyze_document(_elsevier_table_page("Table 1", "Titan wind speed: 1981-2005."))

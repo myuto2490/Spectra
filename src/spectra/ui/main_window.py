@@ -82,7 +82,7 @@ from .privacy import display_path
 from .settings_dialog import SettingsDialog
 from .side_panel import SidePanel
 from .sync_controller import ERROR, SYNCING, UNAVAILABLE, SyncController
-from .update_prompt import UpdateBanner, ask_enable_update_check, start_check
+from .update_prompt import UpdateBanner, start_check
 from .widgets import (
     Banner,
     SegmentedControl,
@@ -2155,13 +2155,10 @@ class MainWindow(QMainWindow):
     # -- 更新の通知 ------------------------------------------------------------
 
     def _startup_update_check(self) -> None:
-        """初回は確認するかを 1 回だけ尋ね、オンなら（前回から 24 時間以上たっていれば）新しい版を確かめる。"""
+        """設定でオンなら（既定）、前回から 24 時間以上たっていれば新しい版を確かめる。見つかれば上の帯で知らせる。"""
         s = self.settings
         if not self._check_updates:
             return
-        if s.update_check == "ask":
-            s.update_check = "on" if ask_enable_update_check(self) else "off"
-            s.save()
         if not update.should_check_on_startup(s.update_check, s.update_last_checked):
             return
         start_check(self._on_update_found, on_none=self._on_update_none, skipped=s.update_skipped_version)

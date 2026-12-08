@@ -642,13 +642,13 @@ def test_reading_position_is_remembered_per_paper(window, paper_path):
 
 
 def test_update_notice_flow(window, monkeypatch):
-    """初回に尋ね、オンなら確かめ、新しい版があればライブラリの上に帯を出す（通信はしない）。"""
+    """既定（オン）では尋ねずに確かめ、新しい版があればライブラリの上に帯を出す（通信はしない）。"""
     app, w = window
     from spectra import update
+    from spectra.config.settings import Settings
     from spectra.ui import main_window as mw
 
-    asked, started = [], []
-    monkeypatch.setattr(mw, "ask_enable_update_check", lambda parent: asked.append(1) or True)
+    started = []
 
     def fake_start(on_found, on_error=None, on_none=None, skipped="", **kw):
         started.append(skipped)
@@ -656,30 +656,47 @@ def test_update_notice_flow(window, monkeypatch):
 
     monkeypatch.setattr(mw, "start_check", fake_start)
     w._check_updates = True
-    w.settings.update_check = "ask"
+    w.settings.update_check = Settings().update_check  # 既定
     w.settings.update_last_checked = 0.0
     w._startup_update_check()
-    assert asked == [1] and w.settings.update_check == "on"
+    assert w.settings.update_check == "on"
     assert started == [""] and w.settings.update_last_checked > 0
     assert not w.update_wrap.isHidden() and "99.0.0" in w.update_banner._title.text()
 
     w.update_banner.skip_btn.click()  # 「この版を通知しない」
     assert w.settings.update_skipped_version == "99.0.0" and w.update_wrap.isHidden()
 
-    # 24 時間以内なら確かめない・「確認しない」と答えたら通信しない
+    # 24 時間以内なら確かめない・設定でオフにしたら通信しない
     started.clear()
     w._startup_update_check()
     assert started == []
     w.settings.update_check = "off"
     w.settings.update_last_checked = 0.0
     w._startup_update_check()
-    assert started == [] and asked == [1]
+    assert started == [] and w.settings.update_check == "off"
 
-    # 環境変数で止めているとき（テスト・開発）は、尋ねも確かめもしない
+    # 環境変数で止めているとき（テスト・開発）は確かめない
     w._check_updates = False
-    w.settings.update_check = "ask"
+    w.settings.update_check = "on"
     w._startup_update_check()
-    assert asked == [1] and w.settings.update_check == "ask"
+    assert started == []
+
+
+def test_startup_update_check_does_not_ask_first(window, monkeypatch):
+    """以前の版で未回答（"ask"）のままの設定でも、尋ねるダイアログを出さずに確かめる。"""
+    app, w = window
+    from PySide6.QtWidgets import QMessageBox
+
+    from spectra.config.settings import Settings
+    from spectra.ui import main_window as mw
+
+    started, boxes = [], []
+    monkeypatch.setattr(mw, "start_check", lambda on_found, **kw: started.append(kw.get("skipped")))
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: boxes.append(box) or 0)
+    w._check_updates = True
+    w.settings = Settings.from_dict({"schema": 6, "update_check": "ask"})
+    w._startup_update_check()
+    assert boxes == [] and started == [""] and w.settings.update_check == "on"
 
 
 # ---- 右のパネルとノート -------------------------------------------------------

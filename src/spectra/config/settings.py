@@ -16,13 +16,13 @@ from . import paths
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6  # 2: 既定モデルを 3.8 Flash から 3.5 Flash-Lite に変更 / 3: 書誌情報の照会を既定でオンに変更 / 4: 同期の設定を追加 / 5: 端末名 / 6: 複数の API キー・更新の確認・右のパネル・読書の位置
+SCHEMA_VERSION = 7  # 2: 既定モデルを 3.8 Flash から 3.5 Flash-Lite に変更 / 3: 書誌情報の照会を既定でオンに変更 / 4: 同期の設定を追加 / 5: 端末名 / 6: 複数の API キー・更新の確認・右のパネル・読書の位置 / 7: 更新の確認を既定でオン（初回の問い合わせをやめる）
 
 KEY_PROVIDERS = ("gemini",)
 MAX_KEYS = 20
 MAX_KEY_LABEL = 40
 _KEY_ID = re.compile(r"^(default|[0-9a-f]{32})$")
-UPDATE_CHECK = ("ask", "on", "off")
+UPDATE_CHECK = ("on", "off")
 SIDE_PANEL_TABS = ("details", "translation", "note", "annotations")
 FIT_MODES = ("none", "width", "page")
 MAX_READING_STATES = 200
@@ -53,7 +53,7 @@ class Settings:
     sync_enabled: bool = False  # クラウド同期（同期フォルダ方式）。既定はオフ
     sync_folder: str = ""  # 同期フォルダ（この中に「Spectra Sync」を作る）
     device_name: str = ""  # 同期でほかのパソコンに表示するこの端末の名前（空なら「Mac（1a2b）」の形の既定）
-    update_check: str = "ask"  # 新しいバージョンを GitHub に確認するか（ask: まだ尋ねていない / on / off）
+    update_check: str = "on"  # 起動時に新しいバージョンを GitHub に確認するか（on / off）
     update_last_checked: float = 0.0  # 最後に確認した時刻（秒）
     update_skipped_version: str = ""  # 「この版を通知しない」を選んだ版
     side_panel_tab: str = "details"  # 右のパネルで選んでいたタブ（details / translation / note / annotations）
@@ -123,8 +123,9 @@ class Settings:
         if self.appearance not in ("auto", "light", "dark"):
             self.appearance = "auto"
         self.api_keys = _clean_keys(self.api_keys)
+        # 以前は初回に尋ねていた（"ask" は未回答）。未回答・不正な値は既定（オン）にし、自分で選んだ「オフ」はそのまま残す
         if self.update_check not in UPDATE_CHECK:
-            self.update_check = "ask"
+            self.update_check = "on"
         if not math.isfinite(self.update_last_checked) or self.update_last_checked < 0:
             self.update_last_checked = 0.0
         self.update_skipped_version = self.update_skipped_version.strip()[:50]

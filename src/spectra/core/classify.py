@@ -27,6 +27,7 @@ from .fonts import (
     is_mono_font,
     is_named_math_font,
     is_named_mono_font,
+    is_symbol_run,
     math_char_ratio,
 )
 from .models import (
@@ -204,7 +205,7 @@ class BlockStats:
             if not n:
                 continue
             self.chars += n
-            if id(span) in subscripts or is_math_font(span.font) or (
+            if id(span) in subscripts or is_math_font(span.font) or is_symbol_run(span.text) or (
                 has_math and (is_math_span(span.font, span.text, body_font) or _variable_like(span, main_size))
             ):
                 self.math_chars += n

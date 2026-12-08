@@ -14,6 +14,7 @@ from .fonts import (
     is_math_span,
     is_named_math_font,
     is_sans_font,
+    is_symbol_run,
 )
 from .markup import BOLD_CLOSE, BOLD_OPEN, escape, placeholder, to_plain
 from .models import (
@@ -152,7 +153,7 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         prev = span
         raised = abs(span.origin[1] - baseline) > base_size * 0.15
         small = span.size < base_size * 0.8
-        math = span.font == LINE_ART_FONT or is_math_font(span.font) or (
+        math = span.font == LINE_ART_FONT or is_math_font(span.font) or is_symbol_run(span.text) or (
             is_math_span(span.font, span.text, body_font) and (has_math or len(span.text.strip()) <= 4)
         )
         if math or (raised and small):

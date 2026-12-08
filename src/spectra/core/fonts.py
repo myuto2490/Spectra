@@ -179,6 +179,16 @@ _CM_TEXT_FONT = re.compile(r"^(CMR|CMBX|CMB\d|CMSL|LMRoman|LMRomanSlant|CMU\s?Se
 _TX_MATH_ROMAN = re.compile(r"^r[tp]xr$", re.IGNORECASE)
 
 
+def is_symbol_run(text: str) -> bool:
+    """数式の記号（ギリシャ文字・∑ √ ∞ など）か、対応が壊れた文字（私用領域・制御文字）だけのスパンか。
+
+    フォントによらず、長さによらない（"αβ∑√∞∫" のような記号の列を、訳文に文字として渡さない）。
+    ASCII の "=" "+" や英字・数字・句読点を含むものは当たらない。
+    """
+    chars = [c for c in text if not c.isspace()]
+    return bool(chars) and all(c in _MATH_CHARS or _GARBLED.match(c) for c in chars)
+
+
 def is_math_span(font: str, text: str, body_font: str) -> bool:
     """数式の一部とみなすスパンか。
 

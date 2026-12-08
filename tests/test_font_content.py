@@ -448,3 +448,38 @@ def test_code_like_writing(texts, code):
     from spectra.core.classify import _looks_like_code
 
     assert _looks_like_code(texts) == code
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("αβ∑√∞∫", True),
+        ("", True),
+        ("α β ∑", True),
+        ("x = 5", False),
+        ("ﬁrst", False),
+        ("The value", False),
+        ("12.5", False),
+        ("", False),
+    ],
+)
+def test_symbol_runs(text, expected):
+    from spectra.core.fonts import is_symbol_run
+
+    assert is_symbol_run(text) == expected
+
+
+@pytest.mark.parametrize("glyphs", ["αβ∑√∞∫", ""])
+def test_long_symbol_run_in_prose_is_not_passed_as_text(glyphs):
+    """記号だけの長いスパンは（フォントの名前によらず）元の字形のまま残し、前後の英語は訳す。"""
+    from spectra.core.models import BlockDecision, BlockKind
+    from spectra.core.segment import build_unit
+
+    line = _line(
+        _span("the coefficients ", "Times-Roman", 10.0, 50, 130, 100),
+        _span(glyphs, "Qzqveyra", 10.0, 130, 170, 100),
+        _span(" are listed in the table below", "Times-Roman", 10.0, 170, 300, 100),
+    )
+    unit = build_unit(BlockDecision(_block(line), BlockKind.BODY), 595.0, "Times-Roman")
+    assert glyphs not in unit.markup
+    assert "<x id=" in unit.markup and "coefficients" in unit.markup

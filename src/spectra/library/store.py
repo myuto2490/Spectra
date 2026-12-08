@@ -47,6 +47,8 @@ log = logging.getLogger(__name__)
 DB_NAME = "library.sqlite3"
 STATE_DB_NAME = "state.sqlite3"
 TRASH_DAYS = 30
+MIGRATION_BACKUP_NAME = "before-migration"  # library-backups/ の中の、移行の前のバックアップ（直近 1 世代）
+RESTORE_README = "README.txt"
 
 # 1 要素が 1 バージョン。PRAGMA user_version に適用済みの数を記録し、足りない分を順に流す。
 # 既存の要素は書き換えず、変更は末尾に追加すること。
@@ -160,10 +162,21 @@ class Library:
             self._check_version("main", len(MIGRATIONS))
             self._db.execute("ATTACH DATABASE ? AS state", (str(self.root / STATE_DB_NAME),))
             self._check_version("state", len(STATE_MIGRATIONS))
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._db.execute("PRAGMA state.journal_mode=WAL")
-            self._migrate()
-            self._migrate_state()
+            backup = self._backup_before_migration()
+            try:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                self._db.execute("PRAGMA state.journal_mode=WAL")
+                self._migrate()
+                self._migrate_state()
+            except sqlite3.Error as e:
+                log.exception("library migration failed")
+                self._db.close()
+                hint = (
+                    f"移行の前のバックアップが {backup} にあります。戻し方は、そのフォルダの {RESTORE_README} を見てください。"
+                    if backup
+                    else f"ライブラリのフォルダ（{self.root}）に書き込めるかを確かめてください。"
+                )
+                raise LibraryError("ライブラリを新しい形式に更新できませんでした。", hint=hint) from e
             self._db.execute(NOTES_TABLE)
             self._db.execute(ANNOTATIONS_TABLE)
             self._db.execute(ANNOTATIONS_INDEX)
@@ -196,6 +209,36 @@ class Library:
                 "新しいバージョンの Spectra で作成されたライブラリです。",
                 hint="Spectra を最新版に更新してください。",
             )
+
+    def _backup_before_migration(self) -> Path | None:
+        """移行が走るときだけ、その前に DB を library-backups/before-migration/ に写す（直近 1 世代。PDF は写さない）。
+
+        新しいライブラリ（まだ何も入っていない版 0）と、移行がないときは何もしない。写せなければ、何も変えずに止まる。
+        """
+        main, state = self._version("main"), self._version("state")
+        if main == 0 or (main >= len(MIGRATIONS) and state >= len(STATE_MIGRATIONS)):
+            return None
+        folder = migration_backup_dir(self.root)
+        tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.backup_to(tmp)
+            (tmp / RESTORE_README).write_text(_restore_readme(self.root, main, state), encoding="utf-8")
+            # 前の世代は、新しい写しが揃ってから入れ替える（途中で失敗しても、前の世代が残る）
+            shutil.rmtree(old, ignore_errors=True)
+            if folder.exists():
+                folder.rename(old)
+            tmp.rename(folder)
+            shutil.rmtree(old, ignore_errors=True)
+        except (OSError, sqlite3.Error) as e:
+            log.exception("backup before migration failed")
+            self._db.close()
+            raise LibraryError(
+                "ライブラリを新しい形式に更新する前の、バックアップを作れませんでした。ライブラリは変更していません。",
+                hint=f"{folder.parent} に書き込めるか、空き容量があるかを確かめてから、もう一度起動してください。",
+            ) from e
+        log.info("backed up the library before migration (library %d, state %d)", main, state)
+        return folder
 
     def _migrate(self) -> None:
         self._check_version("main", len(MIGRATIONS))
@@ -819,6 +862,28 @@ class Library:
             note_merged=bool(r["note_merged"]),
         )
 
+
+
+def migration_backup_dir(root: Path | None = None) -> Path:
+    """移行の前のバックアップの場所（ライブラリのフォルダの隣の library-backups/before-migration/）。"""
+    root = Path(root) if root else paths.library_dir()
+    return root.parent / "library-backups" / MIGRATION_BACKUP_NAME
+
+
+def _restore_readme(root: Path, main: int, state: int) -> str:
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    return (
+        f"Spectra のライブラリを新しい形式に更新する前のバックアップです（{stamp}、"
+        f"library.sqlite3 の版 {main}、state.sqlite3 の版 {state}）。\n"
+        "論文の PDF は入っていません（PDF は更新で変わりません）。\n\n"
+        "更新の後にライブラリが開けなくなったときの戻し方:\n"
+        "1. Spectra を終了する。\n"
+        f"2. ライブラリのフォルダ（{root}）から、library.sqlite3・state.sqlite3・sync.sqlite3 と、"
+        "それぞれの名前の後に -wal・-shm が付いたファイルを、別の場所へ移す。\n"
+        "3. このフォルダの library.sqlite3 と state.sqlite3 を、ライブラリのフォルダにコピーする。\n"
+        "4. 更新の前に使っていた版の Spectra で開く（新しい版で開くと、もう一度更新が走ります）。\n"
+        "同期を使っている場合、同期は最初からやり直しになります（ほかのパソコンのデータは消えません）。\n"
+    )
 
 
 def restore_backup(backup: Path, root: Path | None = None) -> None:

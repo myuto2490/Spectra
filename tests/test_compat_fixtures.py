@@ -142,7 +142,9 @@ def test_settings_keep_every_value(old):
 
 # 設定の移行で、意図して値を変えるもの: {項目: {(移行前の schema, 移行前の値): 移行後の値}}。
 # 既定値を変える移行（schema を上げる）を足したら、ここに書く。利用者が自分で選んだ値（fixtures の値）は変えないこと
-INTENDED_SETTINGS_MIGRATIONS: dict[str, dict[tuple[int, object], object]] = {}
+INTENDED_SETTINGS_MIGRATIONS: dict[str, dict[tuple[int, object], object]] = {
+    "update_check": {(6, "ask"): "on"},  # schema 7: 更新の確認を既定でオン（初回の問い合わせをやめた）
+}
 
 
 @pytest.mark.parametrize(

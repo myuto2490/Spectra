@@ -271,7 +271,7 @@ def test_settings_from_a_newer_version_survive_a_save_unchanged(tmp_path):
     raw = _future_settings()
     path.write_text(json.dumps(raw), encoding="utf-8")
     s = Settings.load(path)
-    assert s.font == "builtin" and s.update_check == "ask" and s.use_cache is True  # この版では既定値として扱う
+    assert s.font == "builtin" and s.update_check == "on" and s.use_cache is True  # この版では既定値として扱う
     s.save(path)
     saved = json.loads(path.read_text(encoding="utf-8"))
     for key, value in raw.items():

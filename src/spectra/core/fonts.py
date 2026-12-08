@@ -307,7 +307,8 @@ _UNICODE_MATH = re.compile(
 )
 # 本文に戻す条件（保守的に。迷えば名前の判定のまま）
 _MIN_TEXT_WORDS = 20  # 異なる英単語（3 文字以上）
-_MIN_TEXT_SENTENCES = 0.5  # 文らしいスパン（英単語 3 つ以上）の割合。数式は 1 つのスパンに英単語をほとんど持たない
+_MIN_TEXT_SENTENCES = 0.5  # 文らしいスパン（英単語 3 つ以上で、数式の記号を含まない）の割合
+_MAX_TEXT_SYMBOLS = 0.02  # 数式の記号（"=" "+" "−" "×" など）の割合。言葉で書いた式（"Total cost = fixed cost + …"）を除く
 _MAX_TEXT_SINGLE = 0.3  # 1 文字のスパンの割合
 _MIN_TEXT_LETTERS = 0.7  # 英字の割合
 
@@ -320,6 +321,7 @@ class _Prose:
     single: int = 0
     chars: int = 0
     letters: int = 0
+    symbols: int = 0
     sentences: int = 0
     words: set[str] = field(default_factory=set)  # _MIN_TEXT_WORDS で数えるのを打ち切る
 
@@ -329,8 +331,10 @@ class _Prose:
         n = sum(not c.isspace() for c in t)
         self.chars += n
         self.letters += sum(c.isascii() and c.isalpha() for c in t)
+        symbols = sum(_is_math_symbol(c) for c in t)
+        self.symbols += symbols
         words = _WORD3.findall(t)
-        self.sentences += len(words) >= 3
+        self.sentences += len(words) >= 3 and not symbols
         if len(self.words) < _MIN_TEXT_WORDS:
             self.words.update(w.lower() for w in words)
 _STARTS_WITH_LETTERS = re.compile(r"^[A-Za-z]{2}")
@@ -391,6 +395,7 @@ def build_font_profile(
         if (
             len(p.words) >= _MIN_TEXT_WORDS
             and p.sentences >= p.spans * _MIN_TEXT_SENTENCES
+            and p.symbols <= p.chars * _MAX_TEXT_SYMBOLS
             and p.single < p.spans * _MAX_TEXT_SINGLE
             and p.letters >= p.chars * _MIN_TEXT_LETTERS
         ):

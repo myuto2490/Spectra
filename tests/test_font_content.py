@@ -416,3 +416,20 @@ def test_widths_of_type3_fonts_are_compared_by_ratio():
     assert not widths_are_uniform([0.25, 0.5, 0.6, 0.3] * 5)
     assert widths_are_uniform([0.6] * 20)
     assert advance_widths(b"[.5 .5 0.5]", cid=False) == [0.5, 0.5, 0.5]
+
+
+def test_equations_written_in_words_keep_a_unicode_math_font_math():
+    """Word の式エディタで言葉で書いた式（"Total cost = fixed cost + …"）を並べても、本文には戻さない。"""
+    eqs = [
+        "Total cost = fixed cost + variable cost per unit",
+        "Error rate = failed requests / total requests",
+        "Net profit = gross revenue − operating expenses",
+        "Mean delay = total waiting time / number of customers",
+        "Throughput = completed jobs / elapsed time",
+        "Utilization = busy time / available time",
+        "Return rate = returned items / shipped items",
+        "Average load = total demand / server count",
+        "x",
+        "y",
+    ]
+    assert not _profile([("CambriaMath", t) for t in eqs]).text

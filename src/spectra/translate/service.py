@@ -6,6 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..core.markup import placeholders_match
 from ..core.textnorm import has_words, looks_untranslated
 from .base import Translator
 from .cache import TranslationCache, cache_key
@@ -40,10 +41,15 @@ def plan(texts: list[str], namespace: str, cache: TranslationCache | None) -> Tr
     if cache is not None and unique:
         keys = {t: cache_key(namespace, t) for t in unique}
         hits = cache.get_many(list(keys.values()))
-        # 以前に英語のまま返された訳（キャッシュに残っている）は使わず、訳し直す
-        cached = {t: hits[k] for t, k in keys.items() if k in hits and not looks_untranslated(t, hits[k])}
+        # 以前に英語のまま返された訳・数式の要素を落とした（取り違えた）訳（キャッシュに残っている）は使わず、訳し直す
+        cached = {t: hits[k] for t, k in keys.items() if k in hits and _usable(t, hits[k])}
     total = sum(len(t) for t in unique)
     return TranslationPlan(unique, cached, total, sum(len(t) for t in cached))
+
+
+def _usable(source: str, translated: str) -> bool:
+    """訳文として使えるか（英語のままでなく、原文の数式などの要素をすべて 1 回ずつ使っている）。"""
+    return not looks_untranslated(source, translated) and placeholders_match(source, translated)
 
 
 class PartialTranslationError(TranslatorError):
@@ -74,7 +80,8 @@ def translate_texts(
             translated = translator.translate(batch)
             # 英語の文が英語のまま返った項目も、訳せなかったものとして扱う（原文のまま残し、警告に出す）。
             # 訳す語の無い段落（URL・DOI だけの行、所属とメールアドレスなど）は、原文のまま返れば訳し終えた
-            new = {s: t for s, t in zip(batch, translated) if t and t.strip() and not looks_untranslated(s, t)}
+            # 数式などの要素を落とした・取り違えた訳も、訳せなかったものとして扱う（キャッシュに入れず、次に送り直す）
+            new = {s: t for s, t in zip(batch, translated) if t and t.strip() and _usable(s, t)}
             # 空で返った項目は、訳せそうな語が 1 つも無い段落（URL・DOI だけの行、数式の切れ端など）に限り、
             # 原文のまま「訳し終えた」ことにする（キャッシュにも入れ、次からは送り直さない）。
             # 見出しや短い文は、空で返っても確定しない（訳せなかったものとし、次の翻訳で送り直す）。

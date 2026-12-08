@@ -295,3 +295,57 @@ def test_weak_evidence_keeps_legacy_inline_decision(name, keep_original):
                 _assert_original_inline_glyphs(analysis, word)
             else:
                 assert word in _inline_segment(analysis).source
+
+
+def test_progress_callback_analysis_uses_the_inner_documents_font():
+    """仕様 2。進捗通知中に別の PDF を解析しても、その本文書体を独立に判定する。"""
+    name = "UnlistedSharedName"
+    glyphs = "αβ∑√∞∫"
+    with pymupdf.open() as outer, pymupdf.open() as inner:
+        outer_page = outer.new_page()
+        _prose(outer_page, "tiro")
+        _insert_font(outer_page, name, glyphs)
+        for index, glyph in enumerate(glyphs):
+            outer_page.insert_text(
+                (62 + 23 * index, 350 + 15 * index), glyph, fontname=name, fontsize=11
+            )
+        inner_page = inner.new_page()
+        _insert_font(inner_page, name)
+        _prose(inner_page, name)
+
+        with (
+            pymupdf.open("pdf", outer.tobytes()) as outer_pdf,
+            pymupdf.open("pdf", inner.tobytes()) as inner_pdf,
+        ):
+            standalone = analyze_document(inner_pdf)
+            nested = []
+
+            def record_inner_analysis(_done, _total):
+                nested.append(analyze_document(inner_pdf))
+
+            analyze_document(outer_pdf, progress=record_inner_analysis)
+            (inner_analysis,) = nested
+            assert inner_analysis.body_size == standalone.body_size == 11
+            _assert_prose_is_translated(inner_analysis)
+
+
+def test_prose_between_url_and_code_does_not_extend_the_url():
+    """仕様 2・3。通常書体を挟んだ URL と等幅コードを別々の文字列として扱う。"""
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        _prose(page, "tiro")
+        code = "sensor.schedule.fetch_temperature(sample_count,index)"
+        x = 40
+        for text, font in (
+            ("Data source ", "tiro"),
+            ("https://example.org/x", "cour"),
+            (" and code ", "tiro"),
+            (code, "cour"),
+        ):
+            page.insert_text((x, 260), text, fontname=font, fontsize=10)
+            x += pymupdf.get_text_length(text, fontname=font, fontsize=10)
+        with pymupdf.open("pdf", doc.tobytes()) as pdf:
+            analysis = analyze_document(pdf)
+            _assert_prose_is_translated(analysis)
+            decision = next(d for d in analysis.pages[0].decisions if code in d.block.text)
+            assert decision.skip == SkipReason.CODE

@@ -92,15 +92,25 @@ def _analyze(
     body_size = estimate_body_size(all_blocks)
     body_font = estimate_body_font(all_blocks)
     # 抽出・本文の推定は名前だけで判定し、ブロックの判定からは、文書の中での使われ方による判定も加える
-    profile = build_font_profile(
-        ([(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines),
-        body_font,
-        uniform_widths=_uniform_widths_checker(doc, pages),
-    )
+    # 判定の根拠は文書全体から取る（ページの範囲を指定して訳すときも、範囲の外の本文を見て、範囲だけで
+    # 解析したときに本文を数式と判定しないようにする）。範囲の外のページは、そのときだけ読む
+    lines = [[(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines]
+    lines += _raw_lines(doc, [p for p in range(doc.page_count) if p not in pages])
+    profile = build_font_profile(lines, body_font, uniform_widths=_uniform_widths_checker(doc, range(doc.page_count)))
     for name, reason in profile.reasons.items():
         log.debug("font %s: %s", name, reason)
     with font_profile(profile):
         return _classify(doc, options, pages, blocks, body_size, body_font, progress, should_cancel)
+
+
+def _raw_lines(doc: pymupdf.Document, page_numbers: list[int]) -> list[list[tuple[str, str]]]:
+    """ページの行ごとのスパン（フォント名, 文字列）。解析しないページの、フォントの判定の根拠に使う。"""
+    return [
+        [(s["font"], s["text"]) for s in ln["spans"]]
+        for pno in page_numbers
+        for b in doc[pno].get_text("dict", flags=TEXT_FLAGS)["blocks"]
+        for ln in b.get("lines", ())
+    ]
 
 
 def _uniform_widths_checker(doc: pymupdf.Document, pages: range) -> Callable[[str], bool]:

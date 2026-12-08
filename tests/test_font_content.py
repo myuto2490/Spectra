@@ -498,3 +498,28 @@ def test_fallback_font_that_sets_an_english_article_is_not_math():
     article = [[("Times-Roman", "The technician chose "), ("Qzqfall", "a"), ("Times-Roman", " stable reading")]]
     assert build_font_profile(ops + article, "Times-Roman").math == frozenset()
     assert build_font_profile(ops + [[("Qzqfall", "+")]], "Times-Roman").math == {"Qzqfall"}
+
+
+def test_page_range_uses_the_whole_document_as_evidence():
+    """範囲を指定して解析しても、範囲の外で同じフォントが本文を組んでいれば、範囲の中でも数式にしない。"""
+    from spectra.core.options import AnalysisOptions
+
+    doc = pymupdf.open()
+    page = _body_page(doc)
+    for k in range(6):
+        x = write_runs(page, 56.0, 500.0 + 12.0 * k, [(f"the ratio of flux {k} ", BODY, 10.0)])
+        x = write_runs(page, x, 500.0 + 12.0 * k, [("=", "hebo", 10.0)])
+        write_runs(page, x, 500.0 + 12.0 * k, [(" the noise in each channel of the receiver", BODY, 10.0)])
+    second = doc.new_page(width=595, height=842)
+    for i in range(6):
+        second.insert_text((56.0, 80.0 + 14.0 * i), " ".join(LOREM[i : i + 8]), fontname="hebo", fontsize=10.0)
+    doc = _rename_font(doc, 0, "hebo", "Qzqmixed-Bold")
+    for xref, _ext, _type, _base, name, _enc in doc.get_page_fonts(1):
+        if name == "hebo":
+            doc.xref_set_key(xref, "BaseFont", "/Qzqmixed-Bold")
+    doc = pymupdf.open("pdf", doc.tobytes())
+    whole = analyze_document(doc)
+    first_only = analyze_document(doc, AnalysisOptions(first_page=0, last_page=0))
+    src = [s.source for s in whole.segments if "ratio of flux 0" in s.source]
+    assert src == [s.source for s in first_only.segments if "ratio of flux 0" in s.source]
+    assert "=" in src[0].replace('id="', "")  # 文書全体では本文のフォントなので、"=" は文字のまま

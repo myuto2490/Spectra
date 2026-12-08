@@ -247,14 +247,19 @@ def test_font_that_sets_a_character_inside_a_word_is_not_math(words):
 
 
 def test_advance_widths_reads_simple_and_cid_arrays():
-    from spectra.core.fonts import advance_widths, widths_are_uniform
+    from spectra.core.fonts import WidthSummary, advance_widths, widths_are_uniform
 
-    assert advance_widths(b"[600 600 0 600]", cid=False) == [600.0, 600.0, 600.0]
-    assert advance_widths(b"[ 0 95 600 ]", cid=True) == [600.0] * 96
-    assert advance_widths(b"[3 [500 600] 10 12 250]", cid=True) == [500.0, 600.0, 250.0, 250.0, 250.0]
-    assert widths_are_uniform([600.0] * 20)
-    assert not widths_are_uniform([600.0] * 10)  # グリフが少ないサブセットは、たまたま揃う
-    assert not widths_are_uniform([600.0] * 19 + [500.0])
+    assert advance_widths(b"[600 600 0 600]", cid=False) == WidthSummary(3, 600.0, 600.0)
+    assert advance_widths(b"[ 0 95 600 ]", cid=True) == WidthSummary(96, 600.0, 600.0)
+    assert advance_widths(b"[3 [500 600] 10 12 250]", cid=True) == WidthSummary(5, 250.0, 600.0)
+    # 大きな範囲も展開しない（グリフの数だけ数える）
+    assert advance_widths(b"[0 4000000 600]", cid=True) == WidthSummary(4000001, 600.0, 600.0)
+    assert widths_are_uniform(WidthSummary(20, 600.0, 600.0))
+    assert not widths_are_uniform(WidthSummary(10, 600.0, 600.0))  # グリフが少ないサブセットは、たまたま揃う
+    assert not widths_are_uniform(WidthSummary(20, 500.0, 600.0))
+    # /DW が明示されていて幅が違えば（/W に無いグリフは別の幅）、揃っているとしない
+    assert widths_are_uniform(WidthSummary(20, 600.0, 600.0), default_width=600.0)
+    assert not widths_are_uniform(WidthSummary(20, 600.0, 600.0), default_width=1000.0)
 
 
 def _mono_profile(font, texts, uniform=True, body="Times-Roman"):
@@ -413,9 +418,9 @@ def test_widths_of_type3_fonts_are_compared_by_ratio():
     """Type3 の /Widths は FontMatrix の単位で 1 より小さいことがある。差 0.5 以下でも揃っているとはしない。"""
     from spectra.core.fonts import advance_widths, widths_are_uniform
 
-    assert not widths_are_uniform([0.25, 0.5, 0.6, 0.3] * 5)
-    assert widths_are_uniform([0.6] * 20)
-    assert advance_widths(b"[.5 .5 0.5]", cid=False) == [0.5, 0.5, 0.5]
+    assert not widths_are_uniform(advance_widths(b"[" + b" ".join([b".25", b".5", b".6", b".3"] * 5) + b"]", cid=False))
+    assert widths_are_uniform(advance_widths(b"[" + b" ".join([b".6"] * 20) + b"]", cid=False))
+    assert advance_widths(b"[.5 .5 0.5]", cid=False).count == 3
 
 
 def test_equations_written_in_words_keep_a_unicode_math_font_math():

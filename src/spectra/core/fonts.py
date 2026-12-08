@@ -459,37 +459,61 @@ def build_font_profile(
 _NUMBER = re.compile(rb"-?(?:\d+\.?\d*|\.\d+)|\[|\]")
 
 
-def advance_widths(widths: bytes, cid: bool) -> list[float]:
-    """フォント辞書の /Widths（単純フォント）または /W（CID フォント）の配列から、0 でない送り幅を取り出す。
+@dataclass(frozen=True)
+class WidthSummary:
+    """0 でない送り幅の、グリフの数と最小・最大（/W の範囲は展開せずに数える）。"""
 
-    /W は "c [w1 w2 …]"（c から順に）と "c_first c_last w"（範囲を同じ幅で）の並び。
+    count: int = 0
+    low: float = 0.0
+    high: float = 0.0
+
+    def add(self, w: float, n: int = 1) -> WidthSummary:
+        if w <= 0 or n <= 0:
+            return self
+        if not self.count:
+            return WidthSummary(n, w, w)
+        return WidthSummary(self.count + n, min(self.low, w), max(self.high, w))
+
+
+def advance_widths(widths: bytes, cid: bool) -> WidthSummary:
+    """フォント辞書の /Widths（単純フォント）または /W（CID フォント）の配列の、0 でない送り幅のまとめ。
+
+    /W は "c [w1 w2 …]"（c から順に）と "c_first c_last w"（範囲を同じ幅で）の並び。範囲は展開しない。
     """
     tokens = _NUMBER.findall(widths)
     if tokens[:1] == [b"["] and tokens[-1:] == [b"]"]:  # 配列そのものの括弧
         tokens = tokens[1:-1]
+    out = WidthSummary()
     if not cid:
-        return [float(t) for t in tokens if t not in (b"[", b"]") and float(t) > 0]
-    out: list[float] = []
+        for t in tokens:
+            if t not in (b"[", b"]"):
+                out = out.add(float(t))
+        return out
     nums: list[float] = []
-    inner: list[float] | None = None
+    inner = False
     for t in tokens:
         if t == b"[":
-            inner = []
+            inner = True
         elif t == b"]":
-            out.extend(w for w in inner or () if w > 0)
-            inner, nums = None, []
-        elif inner is not None:
-            inner.append(float(t))
+            inner, nums = False, []
+        elif inner:
+            out = out.add(float(t))
         else:
             nums.append(float(t))
             if len(nums) == 3:  # c_first c_last w
                 first, last, w = nums
-                if w > 0:
-                    out.extend([w] * int(min(max(last - first + 1, 0), 65536)))
+                out = out.add(w, int(last - first + 1))
                 nums = []
     return out
 
 
-def widths_are_uniform(widths: list[float]) -> bool:
-    """幅を持つグリフが十分にあり、すべて同じ幅か。Type3 の幅は FontMatrix の単位で小さいことがあるので、比で比べる。"""
-    return len(widths) >= _MIN_MONO_GLYPHS and max(widths) - min(widths) <= max(widths) * 0.001
+def widths_are_uniform(widths: WidthSummary, default_width: float | None = None) -> bool:
+    """幅を持つグリフが十分にあり、すべて同じ幅か。Type3 の幅は FontMatrix の単位で小さいことがあるので、比で比べる。
+
+    default_width は CID フォントの /DW（/W に無いグリフの幅）。明示されていて幅が違えば、揃っているとしない。
+    """
+    if widths.count < _MIN_MONO_GLYPHS:
+        return False
+    if default_width is not None and default_width > 0:
+        widths = widths.add(default_width)
+    return widths.high - widths.low <= widths.high * 0.001

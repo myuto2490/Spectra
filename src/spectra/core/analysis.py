@@ -147,7 +147,11 @@ def _widths_are_uniform(doc: pymupdf.Document, xref: int, ftype: str) -> bool:
             value = doc.xref_object(int(value.split()[0]))
         elif kind != "array":
             return False
-        return widths_are_uniform(advance_widths(value.encode(), cid))
+        default_width = None
+        if cid:
+            dw_kind, dw = doc.xref_get_key(xref, "DW")
+            default_width = float(dw) if dw_kind in ("int", "float") else None
+        return widths_are_uniform(advance_widths(value.encode(), cid), default_width)
     except (RuntimeError, ValueError):
         return False
 

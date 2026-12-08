@@ -53,6 +53,8 @@ class Font:
         return self.codes[ch]
 
     def width(self, ch: str) -> int:
+        if self.widths == "none" and self.kind == "Type0":
+            return 1000
         if self.widths in ("mono", "none"):
             return 600
         if self.widths == "const500":
@@ -152,10 +154,11 @@ def _font_obj(w: Writer, font: Font) -> int:
         )
         desc = b"/FontDescriptor %d 0 R" % d
     if font.kind == "Type0":
-        wids = b" ".join(b"%d [%d]" % (c, font.width(ch)) for ch, c in codes)
+        # widths="none" なら /W を付けず、すべての字が /DW（既定 1000）の送り幅になる
+        wids = b"" if font.widths == "none" else b"/W [%s]" % b" ".join(b"%d [%d]" % (c, font.width(ch)) for ch, c in codes)
         cid = w.add(
             b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont %s /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) "
-            b"/Supplement 0 >> %s /W [%s] /CIDToGIDMap /Identity >>" % (name, desc, wids)
+            b"/Supplement 0 >> %s %s /CIDToGIDMap /Identity >>" % (name, desc, wids)
         )
         return w.add(
             b"<< /Type /Font /Subtype /Type0 /BaseFont %s /Encoding /Identity-H /DescendantFonts [%d 0 R] %s >>"

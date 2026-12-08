@@ -366,3 +366,36 @@ def test_symbol_font_inside_words_does_not_split_words(make, tmp_path):
     res = analyze_document(pymupdf.open(path))
     split = [m for seg in res.segments for m in _PLACEHOLDER_IN_WORD.findall(seg.source)]
     assert not split, f"語の途中のプレースホルダ {len(split)} 個"
+
+
+# ---- 送り幅がすべて同じフォントで組んだ英文（送り幅で等幅とする規則に対する境界の例） ----------------------
+
+
+def _abstract_doc(rng, key):
+    first = [Para([(key, prose(rng, 70))], size=9)] + [Para([("B", prose(rng, 55))]) for _ in range(4)]
+    return [first, [Para([("B", prose(rng, 55))]) for _ in range(5)]]
+
+
+def _caption_doc(rng, key):
+    first = [Para([("B", prose(rng, 55))]) for _ in range(3)]
+    first += [Para([(key, "Figure 1. " + prose(rng, 25))]), Para([("B", prose(rng, 55))])]
+    return [first, [Para([("B", prose(rng, 55))]) for _ in range(5)]]
+
+
+EQUAL_WIDTH_PROSE = {
+    # 比例のフォントだが /Widths がすべて同じ値（作りの雑な PDF）で組んだ概要
+    "abstract-constant-widths": (Font(b"AbsSerif", widths="const500"), _abstract_doc),
+    # 等幅のフォント（名前は手がかりにならない）で組んだ概要
+    "abstract-monospaced": (Font(b"AbsPlain", widths="mono"), _abstract_doc),
+    "headings-monospaced": (Font(b"HeadPlain", widths="mono"), lambda r, k: prose_doc(r, "B", heading=k)),
+    "caption-monospaced": (Font(b"CapPlain", widths="mono"), _caption_doc),
+}
+
+
+@pytest.mark.parametrize("case", sorted(EQUAL_WIDTH_PROSE))
+def test_english_prose_in_equal_width_font_is_translated(case, tmp_path):
+    """送り幅がすべて同じフォントでも、英文の段落・見出し・キャプションはコードとして落とさない（v0.5.1 は訳す）。"""
+    font, build = EQUAL_WIDTH_PROSE[case]
+    free, body = measure({"P": font}, lambda r: build(r, "P"), case, tmp_path)
+    assert free >= 0.9, f"{case}: 英文の {1 - free:.0%} が訳されない"
+    assert body >= 0.8

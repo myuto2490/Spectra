@@ -65,7 +65,7 @@ Spectra が手元とクラウドの同期フォルダに保存するデータに
 | ライブラリ DB | `<data>/library/library.sqlite3` | `PRAGMA user_version` ＋ `store.MIGRATIONS` | `LibraryError` で開かない。何も書かない。GUI は案内を出して終了、CLI はエラー |
 | 端末だけの状態 DB | `<data>/library/state.sqlite3`（ATTACH） | `user_version` ＋ `STATE_MIGRATIONS` | 同上。`library.sqlite3` を移行する**前に**版を確かめる |
 | 同期の記録 DB | `<data>/library/sync.sqlite3` | `user_version` ＋ `sync/state.MIGRATIONS` | `LibraryError`。同期だけがエラーになり、ライブラリは使える |
-| 移行前のバックアップ | `<data>/library-backups/before-migration/` | 直近 1 世代（`README.txt` 付き） | 移行が走るときだけ作る。作れなければ移行せずに止まる |
+| 移行前のバックアップ | `<data>/library-backups/before-migration/` | 直近 1 世代（`README.txt` と印 `migration-pending` 付き） | 移行が走るときだけ作る。作れなければ移行せずに止まる。印は移行が全部終わったら消し、残っている間（前の移行が途中で失敗した）は作り直さない。新しい写しを所定の名前に移せなかったときは、前の世代を元の名前に戻す |
 | 同期前のバックアップ | `<data>/library-backups/<日時>/` | 初回の同期の前に一度だけ | — |
 | PDF | `<data>/library/files/<id>/` | なし | 影響なし |
 | 同期フォルダの端末の情報 | `Spectra Sync/devices/<端末ID>.json` | `"format": FORMAT` | 同期のたびに、ほかのファイルより先に端末の情報だけを読む（`v` が付いていても読む）。ほかの端末の `format` が大きければ、その回の同期をそこで止める。ほかのファイルは読まず、解析の記録も残さず、何も書かない。案内を出す |
@@ -88,6 +88,8 @@ Spectra が手元とクラウドの同期フォルダに保存するデータに
 3. 古いアプリが知らないまま書き込むと壊れる変更（意味の変わる列、制約の追加、データの変換）のときだけ版を上げる。
    版を上げた DB は古いアプリで開けなくなるので、CHANGELOG に書く。
 4. 移行の前のバックアップは `Library` が自動で取る（直近 1 世代）。移行のスクリプトの中でバックアップを取らない。
+   移行は 1 段ずつ別のトランザクションなので、途中で失敗すると DB は途中の版で残る。そのため、バックアップの印（`migration-pending`）が残っている間は
+   バックアップを作り直さず（途中まで移行した DB で上書きしない）、移行が全部終わってから印を消す。
 
 ### 4.2 同期フォルダ
 

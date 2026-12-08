@@ -275,7 +275,7 @@ class Renderer:
                 last = i == len(seg.regions) - 1
                 rect = _expand(r, self.geometry(r.page), own[r.page], horizontal=single_line, vertical=last)
             earlier = [f.rect for f in frames if f.page == r.page]
-            clipped = self._clip_to_neighbors(seg, r.page, rect, earlier)
+            clipped = self._clip_to_neighbors(seg, r.page, rect, earlier, own=r.rect)
             offset = None if r.first_baseline is None else r.first_baseline - r.rect[1]
             if offset is not None:
                 offset -= clipped[1] - rect[1]  # 上端を下げた分、原文の 1 行目の位置は枠の上端に近づく
@@ -300,8 +300,15 @@ class Renderer:
         bottom = min(tops + [geo.page_rect[3]])
         return max(0.0, bottom - y1)
 
-    def _clip_to_neighbors(self, seg: Segment, pno: int, rect: Rect, earlier: list[Rect] = ()) -> Rect:
+    def _clip_to_neighbors(
+        self, seg: Segment, pno: int, rect: Rect, earlier: list[Rect] = (), own: Rect | None = None
+    ) -> Rect:
         """他の段落の枠と重なる部分を削る（訳文どうしが重なって書かれることを防ぐ）。
+
+        上下の段落の枠が重なるとき、境目は下の段落の枠の上端にする（上の段落の枠の下端をそこまで削る）。
+        上の段落の最終行の矩形は、数式の記号の高い字形の枠で下に伸びていることがあり、下の段落の上端も
+        上の枠の下端まで下げると、どちらの段落にも属さない帯ができて、両方の段落が縮み、下の段落が下にずれる。
+        own: この枠の元の領域（広げる前）。上の段落がこの領域と左右に重なるなら、上の段落の側で削られる。
 
         earlier: 同じ段落の、このページの前の枠。段落の続きの枠が前の枠と上下に重なっている
         （1 行が数式で左右のブロックに分かれ、続きのブロックが前の行の高さから始まる）と、
@@ -317,6 +324,8 @@ class Renderer:
             if o[1] >= y0 and o[1] < y1:  # 下にある枠に食い込んでいる
                 y1 = max(y0 + 1, o[1] - 0.5)
             elif o[3] <= y1 and o[3] > y0 and o[1] < y0:  # 上にある枠が食い込んでいる
+                if own is not None and min(own[2], o[2]) - max(own[0], o[0]) > 1 and o[1] < own[1]:
+                    continue  # 上の段落の枠が、この枠の上端で削られる
                 y0 = min(y1 - 1, o[3] + 0.5)
         return (x0, y0, x1, y1)
 

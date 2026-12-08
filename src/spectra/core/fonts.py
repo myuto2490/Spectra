@@ -18,6 +18,8 @@ _SUBSET_PREFIX = re.compile(r"^[A-Z]{6}\+")
 # Adv* は Elsevier の古い組版の記号フォント（"=" が "¼"、"−" が "\x03"、根号の上線が "ﬃ" として取り出される）。
 # AdvEls-ent* は 1 字ずつの特殊文字のフォントで、"°" が "1"、"±" が "7"、"∼" が "X" のように、論文ごとに別の文字として
 # 取り出される。正しい文字に対応づけられないので、数式と同じく元の字形のまま残す。
+# RMTMI・RMTMIB・RBLMI・BLEX は MathTime（Y&Y）の数式の斜体・太字・拡張、TeX-matha・TeX-mathb は mathabx の記号。
+# MarVoSym は電話・封筒などの絵記号（1 字ずつ英字として取り出される）。
 # 番号だけの名前の AdvP4C4E74 などは、論文によって本文の Times のこともあるので、ここには含めず文書ごとに決める（_ADV_NUMBERED）
 _MATH_FONT = re.compile(
     r"""^(
@@ -28,7 +30,8 @@ _MATH_FONT = re.compile(
         tex.?gyre.*math | fira.?math | garamond.?math | libertinus.?math |
         MTSY | MTMI | MTEX | MT.?Extra | Euclid | esint | stmary | wasy | bbm | dsrom |
         Symbol | SymbolMT | MathematicalPi | Mathematica | MathJax | KaTeX_(?!Main) |
-        Adv(PSMP | PSSym | PSMSAM | PSMSBM | MTSY | MTMI | MTEX | Pi\d | MacMthSy\w* | Els-ent\d+)
+        Adv(PSMP | PSSym | PSMSAM | PSMSBM | MTSY | MTMI | MTEX | Pi\d | MacMthSy\w* | Els-ent\d+) |
+        RMTMI | RBLMI | BLEX\d*$ | TeX-math[ab] | MarVoSym
     )""",
     re.IGNORECASE | re.VERBOSE,
 )
@@ -43,7 +46,7 @@ _TEXT_FONTS: ContextVar[frozenset[str]] = ContextVar("text_fonts", default=froze
 _MONO_FONT = re.compile(
     r"(mono|courier|consol|menlo|monaco|inconsolata|cousine|iosevka|anonymous.?pro|^hack(?![a-z])|"
     r"source.?code|fira.?code|cascadia.?code|code.?new.?roman|jetbrains|"
-    r"^cmtt|^sftt|^lmmono|^txtt|^pcrr|^nimbusmono|typewriter|^lmtt)",
+    r"^cmtt|^sftt|^lmmono|^txtt|^t1xb?tt|^pcrr|^nimbusmon|typewriter|^lmtt)",
     re.IGNORECASE,
 )
 

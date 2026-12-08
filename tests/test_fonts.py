@@ -78,3 +78,22 @@ def test_symbol_font_decoding():
     assert decode_symbol_font("ABCDEF+SymbolMT", "W") == "Ω"
     assert decode_symbol_font("CMMI10", "a") == "a"
     assert decode_symbol_font("Symbol", "∑") == "∑"
+
+
+@pytest.mark.parametrize(
+    "name", ["RMTMI", "ABCDEF+RMTMIB", "RBLMI", "BLEX", "BLEX10", "TeX-matha10", "TeX-mathb9", "MarVoSym"]
+)
+def test_more_math_and_symbol_fonts_by_name(name):
+    """MathTime（RMTMI・RBLMI・BLEX）、mathabx（TeX-matha・TeX-mathb）、絵記号の MarVoSym。"""
+    assert is_math_font(name)
+
+
+@pytest.mark.parametrize("name", ["BLEXSans", "rtxi", "rtxb", "rtxsc", "RMTMediumText"])
+def test_names_near_the_new_math_fonts_are_text(name):
+    """txfonts の本文の斜体・太字・スモールキャップ（rtxi・rtxb・rtxsc）は本文を組む。"""
+    assert not is_math_font(name)
+
+
+@pytest.mark.parametrize("name", ["NimbusMonL-Regu", "ABCDEF+NimbusMonL-Bold", "t1xtt", "t1xbtt"])
+def test_more_mono_fonts_by_name(name):
+    assert is_mono_font(name)

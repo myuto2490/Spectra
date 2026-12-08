@@ -174,7 +174,7 @@ class BlockStats:
     """判定に使うブロックの統計量。"""
 
     __slots__ = (
-        "chars", "math_chars", "mono_chars", "letters", "digits", "cjk",
+        "chars", "math_chars", "mono_chars", "code_chars", "letters", "digits", "cjk",
         "words", "size", "all_bold", "rotated", "text", "has_math", "italic_only",
     )
 
@@ -183,6 +183,8 @@ class BlockStats:
         self.letters = self.digits = self.cjk = 0
         size_weight: dict[float, int] = defaultdict(int)
         plain_parts: list[str] = []
+        mono_parts: list[str] = []
+        prose_parts: list[str] = []  # 等幅でない文字
         bold_chars = 0
         has_math = self.has_math = any(is_math_font(s.font) for s in block.spans)
         upright = 0  # 立体（斜体でない）の英字の数
@@ -201,6 +203,9 @@ class BlockStats:
                 continue
             if is_mono_font(span.font):
                 self.mono_chars += n
+                mono_parts.append(span.text)
+            else:
+                prose_parts.append(span.text)
             if span.is_bold:
                 bold_chars += n
             if not span.is_italic:
@@ -215,6 +220,12 @@ class BlockStats:
         self.letters = sum(c.isascii() and c.isalpha() for c in no_links)
         self.digits = sum(c.isdigit() for c in no_links)
         self.cjk = len(_CJK.findall(plain))
+        # 等幅で組んだメールアドレス・URL（"Corresponding author: name@example.org"）は、横に文章があればコードではない。
+        # URL だけの脚注（"8 http://…"）は、これまでどおりコードとして残す。URL は複数のスパンに分かれることがあるので、つないで探す
+        self.code_chars = self.mono_chars
+        if self.mono_chars and len(_WORD.findall(_URL_OR_MAIL.sub(" ", " ".join(prose_parts)))) >= 2:
+            links = sum(len(m.group().replace(" ", "")) for m in _URL_OR_MAIL.finditer("".join(mono_parts)))
+            self.code_chars = max(0, self.mono_chars - links)
         self.size = max(size_weight, key=size_weight.get) if size_weight else block.spans[0].size
         non_math = self.chars - self.math_chars
         self.all_bold = non_math > 0 and bold_chars >= non_math * 0.9
@@ -945,7 +956,7 @@ class DocumentClassifier:
             return SkipReason.ALREADY_JAPANESE
         if st.words == 0:
             return SkipReason.NO_WORDS
-        if st.chars and st.mono_chars / st.chars > 0.5:
+        if st.chars and st.code_chars / st.chars > 0.5:
             return SkipReason.CODE
         if _PSEUDOCODE.match(st.text):
             return SkipReason.CODE

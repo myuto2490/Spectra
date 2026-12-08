@@ -54,7 +54,7 @@ def test_icon_svgs_are_svg_tiny_without_external_content(app, name):
     assert renderer.load(QByteArray(data)) and renderer.isValid()
     assert renderer.viewBoxF().width() == renderer.viewBoxF().height() == 1024
     text = data.decode("utf-8")
-    assert set(re.findall(r"<([a-zA-Z]+)", text)) <= {"svg", "path", "circle"}
+    assert set(re.findall(r"<([a-zA-Z]+)", text)) <= {"svg", "path", "circle", "defs", "radialGradient", "linearGradient", "stop"}
     assert not re.search(r"script|href|<image|<style|foreignObject", text)
 
 
@@ -78,7 +78,7 @@ def test_window_icon_uses_the_svg_for_each_size(app, make_icons):
         got = Image.frombuffer("RGBA", (size, size), bytes(img.constBits()), "raw", "RGBA", 0, 1)
         own = _diff(got, make_icons.render(size, make_icons.ASSETS / icon_name(size)))
         others = [_diff(got, make_icons.render(size, make_icons.ASSETS / n)) for n in ICON_NAMES if n != icon_name(size)]
-        assert own <= 8 < min(others), (size, own, others)  # QPixmap の乗算済みアルファの丸めの分だけ許す
+        assert own <= 24 < min(others), (size, own, others)  # QPixmap の乗算済みアルファの丸め（グラデーションで大きくなる）の分だけ許す
     # Retina では物理ピクセルで選ぶ（96 px × 2 = 192 px は中間版）
     assert app_pixmap(96, 2.0).width() == 192
 

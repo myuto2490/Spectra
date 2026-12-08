@@ -80,7 +80,14 @@ class Settings:
 
     @classmethod
     def from_dict(cls, raw: dict) -> Settings:
-        """未知のキーは無視し、型や値が不正な項目は既定値に戻す。"""
+        """未知のキーは使わず、型や値が不正な項目は既定値に戻す。
+
+        前方互換（docs/COMPATIBILITY.md の R1）: 新しい版のアプリが書いた設定を、この版で開いて保存しても壊さない。
+        - 知らないキーは、読んだ値をそのまま覚えておき、保存で書き戻す。
+        - ファイルの schema がこの版より新しければ、この版が既定値に直した値（新しい選択肢・型の変わった値）も覚えておき、
+          利用者がその項目を変えなければ、保存で元の値を書き戻す。schema が同じか古いファイルの不正な値は、これまでどおり直す。
+        - schema は下げない（新しい版に戻したときに、済んだ移行がもう一度走らないように）。
+        """
         default = cls()
         values = {}
         for f in fields(cls):
@@ -99,6 +106,12 @@ class Settings:
             values.pop("metadata_lookup", None)
         s = cls(**values)
         s._sanitize()
+        names = {f.name for f in fields(cls)}
+        s._unknown = {k: v for k, v in raw.items() if k not in names}
+        s._kept = {}
+        if s.schema > SCHEMA_VERSION:
+            current = asdict(s)
+            s._kept = {k: (raw[k], current[k]) for k in names if k in raw and raw[k] != current[k]}
         return s
 
     def _sanitize(self) -> None:
@@ -131,7 +144,7 @@ class Settings:
         if self.side_panel_tab not in SIDE_PANEL_TABS:
             self.side_panel_tab = "details"
         self.reading_state = _clean_reading_state(self.reading_state)
-        self.schema = SCHEMA_VERSION
+        self.schema = max(self.schema, SCHEMA_VERSION)  # 新しい版の schema は下げない
 
     # -- API キーの目録・読書の位置 ----------------------------------------------------
 
@@ -149,7 +162,7 @@ class Settings:
         """一時ファイルに書いてから置き換える（書き込み中の異常終了で壊れないように）。"""
         path = path or paths.settings_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(asdict(self), ensure_ascii=False, indent=2)
+        data = json.dumps(self._to_file(), ensure_ascii=False, indent=2)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".json")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -158,6 +171,14 @@ class Settings:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+    def _to_file(self) -> dict:
+        """保存する中身。新しい版のアプリが書いた、知らないキーと、この版で直した値を書き戻す（from_dict を参照）。"""
+        data = asdict(self)
+        for name, (raw, loaded) in getattr(self, "_kept", {}).items():
+            if data[name] == loaded:  # 利用者が変えていない
+                data[name] = raw
+        return {**getattr(self, "_unknown", {}), **data}
 
     # -- コアの設定値へ変換 ------------------------------------------------------
 

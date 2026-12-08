@@ -1,0 +1,22 @@
+{
+ "alive": true,
+ "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "hlc": "1796733840600.000018.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "info": {
+  "chars": 345,
+  "created_at": 1700000000.0,
+  "first_page": 0,
+  "formality": "plain",
+  "last_page": null,
+  "model": "gemini-3.5-flash-lite",
+  "options": {
+   "translate_captions": true
+  },
+  "segments": 12,
+  "untranslated": 1
+ },
+ "kind": "translation",
+ "pdf_sha": "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1",
+ "sha": "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1",
+ "v": 1
+}

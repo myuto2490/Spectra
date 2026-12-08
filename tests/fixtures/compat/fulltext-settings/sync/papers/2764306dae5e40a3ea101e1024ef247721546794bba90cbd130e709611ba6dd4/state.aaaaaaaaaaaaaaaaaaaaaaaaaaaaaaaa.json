@@ -1,0 +1,30 @@
+{
+ "collections": {},
+ "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "fields": {
+  "source": [
+   "heuristic",
+   "1796733840600.000020.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ],
+  "title": [
+   "Synthetic Paper Gamma (trashed)",
+   "1796733840600.000019.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   false
+  ]
+ },
+ "file": {
+  "added_at": 1796733840.591816,
+  "name": "gamma.pdf",
+  "pages": 1
+ },
+ "kind": "paper",
+ "life": [
+  false,
+  "1796733840600.000021.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+ ],
+ "note": null,
+ "opened": null,
+ "sha": "2764306dae5e40a3ea101e1024ef247721546794bba90cbd130e709611ba6dd4",
+ "v": 1
+}

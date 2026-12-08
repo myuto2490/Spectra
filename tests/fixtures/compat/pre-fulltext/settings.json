@@ -1,0 +1,45 @@
+{
+  "engine": "gemini",
+  "gemini_model": "gemini-3.5-flash-lite",
+  "auto_fallback": true,
+  "api_keys": [
+    {
+      "id": "default",
+      "provider": "gemini",
+      "label": "メイン"
+    }
+  ],
+  "key_auto_switch": true,
+  "output_mode": "side_by_side",
+  "formality": "prefer_more",
+  "translate_captions": true,
+  "translate_footnotes": false,
+  "skip_references": false,
+  "font": "noto-serif",
+  "custom_font_path": "",
+  "verify_layout": false,
+  "use_cache": true,
+  "appearance": "dark",
+  "metadata_lookup": false,
+  "sync_enabled": true,
+  "sync_folder": "/compat",
+  "device_name": "Fixture A",
+  "update_check": "off",
+  "update_last_checked": 1700000000.0,
+  "update_skipped_version": "9.9.9",
+  "side_panel_tab": "note",
+  "reading_state": {
+    "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1": {
+      "zoom": 1.5,
+      "fit": "width",
+      "page": 1,
+      "ratio": 0.25
+    }
+  },
+  "last_open_dir": "/compat/pdfs",
+  "last_save_dir": "/compat",
+  "window": {
+    "geometry": "AAAA"
+  },
+  "schema": 6
+}

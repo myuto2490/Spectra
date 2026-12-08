@@ -458,6 +458,9 @@ def test_code_like_writing(texts, code):
         ("αβ∑√∞∫", True),
         ("", True),
         ("α β ∑", True),
+        ("α β γ", True),
+        ("φως και γη", False),  # ギリシャ語の語句は訳文に残す
+        ("λόγος", False),
         ("x = 5", False),
         ("ﬁrst", False),
         ("The value", False),

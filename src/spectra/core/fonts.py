@@ -183,10 +183,15 @@ def is_symbol_run(text: str) -> bool:
     """数式の記号（ギリシャ文字・∑ √ ∞ など）か、対応が壊れた文字（私用領域・制御文字）だけのスパンか。
 
     フォントによらず、長さによらない（"αβ∑√∞∫" のような記号の列を、訳文に文字として渡さない）。
-    ASCII の "=" "+" や英字・数字・句読点を含むものは当たらない。
+    ASCII の "=" "+" や英字・数字・句読点を含むものと、ギリシャ語の語句（2 文字以上のギリシャ文字の語）は当たらない。
     """
     chars = [c for c in text if not c.isspace()]
-    return bool(chars) and all(c in _MATH_CHARS or _GARBLED.match(c) for c in chars)
+    if not chars or not all(c in _MATH_CHARS or _GARBLED.match(c) for c in chars):
+        return False
+    if all(c.isalpha() for c in chars):
+        # ギリシャ文字だけなら、1 文字ずつの変数（"α β γ"）のときだけ。"φως και γη" はギリシャ語の語句
+        return all(len(w) == 1 for w in text.split())
+    return True
 
 
 def is_math_span(font: str, text: str, body_font: str) -> bool:

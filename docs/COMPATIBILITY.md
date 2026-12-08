@@ -67,8 +67,8 @@ Spectra が手元とクラウドの同期フォルダに保存するデータに
 | 移行前のバックアップ | `<data>/library-backups/before-migration/` | 直近 1 世代（`README.txt` 付き） | 移行が走るときだけ作る。作れなければ移行せずに止まる |
 | 同期前のバックアップ | `<data>/library-backups/<日時>/` | 初回の同期の前に一度だけ | — |
 | PDF | `<data>/library/files/<id>/` | なし | 影響なし |
-| 同期フォルダの端末の情報 | `Spectra Sync/devices/<端末ID>.json` | `"format": FORMAT` | ほかの端末の `format` が大きければ、同期をその回の最初で止める（読まない・書かない）。案内を出す |
-| 同期フォルダの各ファイル | `papers/<sha>/…json`・`collections/<uid>/…json` | `"v": FILE_VERSION` | `v` が大きいファイルは読まない。知らない項目・`kind`・場所は無視する |
+| 同期フォルダの端末の情報 | `Spectra Sync/devices/<端末ID>.json` | `"format": FORMAT` | 同期のたびに、ほかのファイルより先に端末の情報だけを読む（`v` が付いていても読む）。ほかの端末の `format` が大きければ、その回の同期をそこで止める。ほかのファイルは読まず、解析の記録も残さず、何も書かない。案内を出す |
+| 同期フォルダの各ファイル | `papers/<sha>/…json`・`collections/<uid>/…json` | `"v": FILE_VERSION` | `v` が大きいファイルは読まず、解析の記録も残さない（アプリを更新したら読み直す）。知らない項目・`kind`・場所は無視する。アプリの版が変わったら（更新でも、版を下げても）、同期を始めるときに解析の記録（`sync.sqlite3` の `remote_files`）を捨て、1 回だけ全部読み直す |
 | 同期フォルダの印 | `Spectra Sync/format.json` | `{"format": 1}`。最初に一度だけ書く | 判定には使わない（判定は端末の情報で行う） |
 | 設定 | `<config>/settings.json` | `"schema": SCHEMA_VERSION` | 止まらずに読む。知らないキーは保存で書き戻す。ファイルの `schema` がこの版より新しいときは、この版が既定値に直した値も、利用者が変えなければ書き戻す。`schema` は下げない |
 | 端末 ID | `<config>/device.json` | `"fingerprint_version"` | 知らない版の指紋なら、確かめずに同じ ID のまま使い、書き換えない |

@@ -162,7 +162,7 @@ def test_startup_check_only_when_on_and_a_day_has_passed():
     assert not update.should_check_on_startup("on", now - day + 1, now)
     assert not update.should_check_on_startup("on", now - 60, now)
     assert update.should_check_on_startup("on", now + 3600, now)  # 時計が戻っていた
-    for answer in ("ask", "off", "", "unknown"):  # 未回答（ask）・オフでは通信しない
+    for answer in ("off", "ask", "", "unknown"):  # オフ（と、設定の読み込みで直す前の値）では通信しない
         assert not update.should_check_on_startup(answer, 0, now)
 
 
@@ -218,25 +218,16 @@ def test_open_release_page_refuses_foreign_urls(app, monkeypatch):
     assert open_release_page(URL) and opened == [URL]
 
 
-def test_ask_enable_update_check(app, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-
-    from spectra.ui.update_prompt import ask_enable_update_check
-
-    def run(label_to_click):
-        def fake_exec(box):
-            for b in box.buttons():
-                if b.text() == label_to_click:
-                    box._clicked = b
-            return 0
-
-        monkeypatch.setattr(QMessageBox, "exec", fake_exec)
-        monkeypatch.setattr(QMessageBox, "clickedButton", lambda box: getattr(box, "_clicked", None))
-        return ask_enable_update_check()
-
-    assert run("確認する") is True
-    assert run("確認しない") is False
-    assert run("(閉じた)") is False  # ボタンを押さずに閉じたらオフ
+def test_remembered_update():
+    url = "https://github.com/myuto2490/Spectra/releases/tag/v99.0.0"
+    assert update.remembered_update("99.0.0", url, current="0.5.2") == update.UpdateInfo("99.0.0", url)
+    assert update.remembered_update("v99.0.0", url, current="0.5.2") == update.UpdateInfo("99.0.0", url)
+    assert update.remembered_update("99.0.0", url, current="99.0.0") is None  # アップデートした後
+    assert update.remembered_update("99.0.0", url, current="99.1") is None
+    assert update.remembered_update("99.0.0", url, skipped="99.0.0", current="0.5.2") is None  # この版を通知しない
+    assert update.remembered_update("99.0.0", url, skipped="98.0.0", current="0.5.2") is not None
+    assert update.remembered_update("99.0.0", "https://evil.example/", current="0.5.2") is None
+    assert update.remembered_update("", url, current="0.5.2") is None
 
 
 def test_start_check_runs_in_background(app):

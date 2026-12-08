@@ -9,7 +9,7 @@ import pytest
 from spectra.config import paths
 from spectra.config.fonts import resolve_font
 from spectra.config.secrets import SecretStore
-from spectra.config.settings import Settings
+from spectra.config.settings import SCHEMA_VERSION, Settings
 from spectra.core.options import Formality, OutputMode
 
 
@@ -166,9 +166,9 @@ def test_delete_clears_cached_key():
 
 def test_settings_v6_defaults_and_migration():
     s = Settings.from_dict({"schema": 5, "gemini_model": "gemini-3.6-flash"})  # v0.3 の設定
-    assert s.schema == 6 and s.gemini_model == "gemini-3.6-flash"
+    assert s.schema == SCHEMA_VERSION and s.gemini_model == "gemini-3.6-flash"
     assert s.api_keys == [] and s.key_auto_switch is True
-    assert s.update_check == "ask" and s.update_last_checked == 0.0  # 更新した人にも初回に尋ねる
+    assert s.update_check == "on" and s.update_last_checked == 0.0  # 更新した人も既定で確認する
     assert s.side_panel_tab == "details" and s.reading_state == {}
 
 
@@ -192,11 +192,35 @@ def test_api_key_catalog_is_validated():
 
 def test_update_and_panel_settings_are_validated():
     s = Settings.from_dict({"update_check": "maybe", "update_last_checked": -5, "side_panel_tab": "x", "update_skipped_version": " 0.5.0 "})
-    assert s.update_check == "ask" and s.update_last_checked == 0.0 and s.side_panel_tab == "details"
+    assert s.update_check == "on" and s.update_last_checked == 0.0 and s.side_panel_tab == "details"
     assert s.update_skipped_version == "0.5.0"
     assert Settings.from_dict({"update_last_checked": 1_700_000_000}).update_last_checked == 1_700_000_000.0
     for value in ("on", "off"):
         assert Settings.from_dict({"update_check": value}).update_check == value
+
+
+def test_update_check_is_on_by_default_and_keeps_an_explicit_off():
+    """v1.0.0 から更新の確認は既定でオン。以前の未回答（"ask"）はオンにし、自分で選んだオフ・オンはそのまま残す。"""
+    assert Settings().update_check == "on"
+    assert Settings.from_dict({}).update_check == "on"
+    assert Settings.from_dict({"schema": 6, "update_check": "ask"}).update_check == "on"
+    assert Settings.from_dict({"schema": 6, "update_check": "off"}).update_check == "off"
+    assert Settings.from_dict({"schema": 6, "update_check": "on"}).update_check == "on"
+    assert Settings.from_dict({"schema": 1}).update_check == "on"
+
+
+def test_found_update_is_validated():
+    url = "https://github.com/myuto2490/Spectra/releases/tag/v99.0.0"
+    s = Settings.from_dict({"update_found_version": "99.0.0", "update_found_url": url})
+    assert (s.update_found_version, s.update_found_url) == ("99.0.0", url)
+    assert Settings().update_found_version == "" and Settings().update_found_url == ""
+    for bad in (
+        {"update_found_version": "99.0.0", "update_found_url": "https://evil.example/"},
+        {"update_found_version": "beta", "update_found_url": url},
+        {"update_found_version": "99.0.0"},
+    ):
+        s = Settings.from_dict(bad)
+        assert s.update_found_version == "" and s.update_found_url == ""
 
 
 def test_reading_state_is_validated_and_bounded():

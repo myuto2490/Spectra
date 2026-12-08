@@ -1,4 +1,4 @@
-"""更新の通知の画面部品：初回の問い合わせ、上の帯、バックグラウンドでの確認。
+"""更新の通知の画面部品：上の帯、バックグラウンドでの確認。
 
 main_window への組み込みは別のブランチで行う。ここでは部品だけを提供する。
 """
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -22,25 +21,7 @@ from PySide6.QtWidgets import (
 
 from .. import update
 from . import icons, theme, worker
-from .widgets import button, label, link_button, plain_box, set_prop
-
-
-def ask_enable_update_check(parent: QWidget | None = None) -> bool:
-    """更新の確認をオンにするか、初回に 1 回だけ尋ねる。ウィンドウを閉じたときはオフ（通信しない）として扱う。"""
-    box = QMessageBox(parent)
-    box.setIcon(QMessageBox.Icon.Question)
-    box.setText("新しいバージョンを確認しますか？")
-    box.setInformativeText(
-        "Spectra の新しい版が出ていないか、1 日に 1 回、GitHub に問い合わせます。\n"
-        "送るのは通常の HTTPS の要求だけで、ライブラリや端末の情報は送りません（GitHub には IP アドレスが見えます）。\n"
-        "設定の「詳細」でいつでも変えられます。"
-    )
-    yes = box.addButton("確認する", QMessageBox.ButtonRole.AcceptRole)
-    no = box.addButton("確認しない", QMessageBox.ButtonRole.RejectRole)
-    box.setDefaultButton(yes)
-    box.setEscapeButton(no)
-    plain_box(box).exec()
-    return box.clickedButton() is yes
+from .widgets import button, label, link_button, set_prop
 
 
 def open_release_page(url: str) -> bool:

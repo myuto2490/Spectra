@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import APP_NAME, update
+from .. import APP_NAME, __version__, update
 from ..config import paths
 from ..config.quota import QuotaBook
 from ..config.secrets import SecretStore, key_chain
@@ -82,7 +82,7 @@ from .privacy import display_path
 from .settings_dialog import SettingsDialog
 from .side_panel import SidePanel
 from .sync_controller import ERROR, SYNCING, UNAVAILABLE, SyncController
-from .update_prompt import UpdateBanner, ask_enable_update_check, start_check
+from .update_prompt import UpdateBanner, start_check
 from .widgets import (
     Banner,
     SegmentedControl,
@@ -2155,13 +2155,23 @@ class MainWindow(QMainWindow):
     # -- 更新の通知 ------------------------------------------------------------
 
     def _startup_update_check(self) -> None:
-        """初回は確認するかを 1 回だけ尋ね、オンなら（前回から 24 時間以上たっていれば）新しい版を確かめる。"""
+        """設定でオンなら（既定）、前回から 24 時間以上たっていれば新しい版を確かめる。見つかれば上の帯で知らせる。
+
+        前回の確認で見つけた版を覚えていれば、問い合わせる前に（24 時間以内でも、通信せずに）帯を出す。
+        アップデートして今の版が覚えた版以上になっていれば、覚えた版を消す。
+        """
         s = self.settings
-        if not self._check_updates:
+        if not self._check_updates or s.update_check != "on":
             return
-        if s.update_check == "ask":
-            s.update_check = "on" if ask_enable_update_check(self) else "off"
-            s.save()
+        if s.update_found_version:
+            info = update.remembered_update(
+                s.update_found_version, s.update_found_url, s.update_skipped_version, current=__version__
+            )
+            if info is not None:
+                self._show_update(info)
+            elif not update.is_newer(s.update_found_version, __version__):
+                self._remember_update(None)
+                s.save()
         if not update.should_check_on_startup(s.update_check, s.update_last_checked):
             return
         start_check(self._on_update_found, on_none=self._on_update_none, skipped=s.update_skipped_version)
@@ -2170,14 +2180,27 @@ class MainWindow(QMainWindow):
         self.settings.update_last_checked = time.time()
         self.settings.save()
 
-    def _on_update_none(self) -> None:
-        self._record_update_check()
+    def _remember_update(self, info: update.UpdateInfo | None) -> None:
+        self.settings.update_found_version = info.version if info else ""
+        self.settings.update_found_url = info.url if info else ""
 
-    def _on_update_found(self, info: update.UpdateInfo) -> None:
-        self._record_update_check()
+    def _show_update(self, info: update.UpdateInfo) -> None:
         self._update_info = info
         self.update_banner.show_update(info)
         self._update_state()
+
+    def _on_update_none(self) -> None:
+        self._remember_update(None)  # 新しい版は無い（か、「この版を通知しない」の版だけ）
+        self._record_update_check()
+        if self._update_info is not None:  # 覚えていた版で出した帯（その版のリリースが取り下げられたなど）
+            self._update_info = None
+            self.update_banner.hide()
+            self._update_state()
+
+    def _on_update_found(self, info: update.UpdateInfo) -> None:
+        self._remember_update(info)
+        self._record_update_check()
+        self._show_update(info)
 
     def _on_update_later(self) -> None:
         self._update_info = None

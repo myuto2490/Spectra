@@ -83,8 +83,20 @@ def is_due(last_checked: float, now: float | None = None) -> bool:
 
 
 def should_check_on_startup(update_check: str, last_checked: float, now: float | None = None) -> bool:
-    """起動時に問い合わせるか。update_check が "on"（"ask" は未回答、"off" はオフ）で、前回から 24 時間以上たっているときだけ。"""
+    """起動時に問い合わせるか。update_check が "on"（既定）で、前回から 24 時間以上たっているときだけ。"off" では通信しない。"""
     return update_check == "on" and is_due(last_checked, now)
+
+
+def remembered_update(version: str, url: str, skipped: str = "", current: str = __version__) -> UpdateInfo | None:
+    """前回の確認で見つけて覚えておいた版を、まだ知らせるべきなら UpdateInfo にする。
+
+    今の版より新しく（アップデートした後は知らせない）、「この版を通知しない」の版でなく、URL が Spectra のリリースのページのときだけ。
+    """
+    if not is_newer(version, current) or not is_release_url(url):
+        return None
+    if skipped and parse_version(skipped) == parse_version(version):
+        return None
+    return UpdateInfo(version=version.strip().lstrip("v"), url=url)
 
 
 def parse_release(data: object, current: str = __version__) -> UpdateInfo | None:

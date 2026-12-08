@@ -136,6 +136,11 @@ def text_fonts(names: frozenset[str]) -> Iterator[None]:
         _TEXT_FONTS.reset(token)
 
 
+def is_named_mono_font(font: str) -> bool:
+    """名前で等幅とわかるか（文書の中の送り幅は見ない）。"""
+    return _is_named_mono_font(base_name(font))
+
+
 def is_mono_font(font: str) -> bool:
     """等幅のフォントか（名前、または文書の中の送り幅から）。"""
     name = base_name(font)
@@ -282,6 +287,14 @@ _MIN_MONO_GLYPHS = 15  # 幅を持つグリフの数（少ないサブセット�
 _MIN_MONO_LETTERS = 0.5  # 英字の割合（記号・印のフォントは送り幅が揃っていても等幅の文章ではない）
 _MIN_MONO_WORDS = 2
 _WORD3 = re.compile(r"[A-Za-z]{3,}")
+# CJK のフォントは、半角の英字の送り幅がすべて同じ（MS 明朝の 500 など）だが、等幅の文章ではない
+# （日本の著者の英語の論文で、見出し・要旨だけを MS 明朝で組むことがある）
+_CJK_FONT = re.compile(
+    r"(mincho|gothic|simsun|simhei|nsimsun|mingliu|batang|gulim|dotum|gungsuh|ryumin|heisei|kozmin|kozgo|"
+    r"hiragino|meiryo|yu.?(mincho|gothic)|msung|mhei|stsong|stheiti|kaiti|fangsong|songti|heiti|"
+    r"noto.?(sans|serif).?(cjk|jp|sc|tc|kr)|source.?han|ipa.?(ex)?(mincho|gothic|p?mincho|p?gothic))",
+    re.IGNORECASE,
+)
 
 # 送り幅を調べる関数。フォント名を受け取り、幅を持つグリフがすべて同じ幅で、その数が十分なら True
 UniformWidths = Callable[[str], bool]
@@ -393,6 +406,7 @@ def build_font_profile(
             uniform_widths is not None
             and not _is_named_mono_font(name)
             and "glyphless" not in name.lower()
+            and not _CJK_FONT.search(name)
             and u.words >= _MIN_MONO_WORDS
             and u.letters >= u.chars * _MIN_MONO_LETTERS
             and uniform_widths(name)
@@ -415,7 +429,7 @@ def build_font_profile(
     return FontProfile(math=frozenset(math), mono=frozenset(mono), text=frozenset(text), reasons=reasons)
 
 
-_NUMBER = re.compile(rb"-?\d+(?:\.\d+)?|\[|\]")
+_NUMBER = re.compile(rb"-?(?:\d+\.?\d*|\.\d+)|\[|\]")
 
 
 def advance_widths(widths: bytes, cid: bool) -> list[float]:
@@ -450,4 +464,5 @@ def advance_widths(widths: bytes, cid: bool) -> list[float]:
 
 
 def widths_are_uniform(widths: list[float]) -> bool:
-    return len(widths) >= _MIN_MONO_GLYPHS and max(widths) - min(widths) <= 0.5
+    """幅を持つグリフが十分にあり、すべて同じ幅か。Type3 の幅は FontMatrix の単位で小さいことがあるので、比で比べる。"""
+    return len(widths) >= _MIN_MONO_GLYPHS and max(widths) - min(widths) <= max(widths) * 0.001

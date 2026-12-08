@@ -377,3 +377,42 @@ def test_paragraph_in_a_unicode_math_font_is_translated():
         page.insert_text((56.0, 80.0 + 14.0 * i), line, fontname=BODY, fontsize=11.0)
     doc = _rename_font(doc, 0, BODY, "STIXTwoMath-Regular")
     assert _find(analyze_document(doc), "detector records").translate
+
+
+def _equal_width_doc(lines, font_name="Qzqterm-Regular"):
+    doc = pymupdf.open()
+    page = _body_page(doc)
+    for i, line in enumerate(lines):
+        write_runs(page, 56.0, 420.0 + 12.0 * i, [(line, "cour", 9.0)])
+    for xref, _ext, _type, _base, name, _enc in doc.get_page_fonts(0):
+        if name == "cour":
+            doc.xref_set_key(xref, "BaseFont", "/" + font_name)
+            doc.xref_set_key(xref, "FirstChar", "32")
+            doc.xref_set_key(xref, "LastChar", "126")
+            doc.xref_set_key(xref, "Widths", "[" + " ".join(["600"] * 95) + "]")
+    return analyze_document(pymupdf.open("pdf", doc.tobytes()))
+
+
+def test_english_prose_in_an_equal_width_font_is_translated():
+    """送り幅がすべて同じフォント（名前は不明）で組んだ英語の段落は、コードらしい書き方が無ければ訳す。"""
+    lines = [
+        "Abstract. We report observations of the outer planets taken",
+        "with a new receiver and compare them with earlier results",
+        "obtained by other instruments over the last two decades.",
+    ]
+    assert _find(_equal_width_doc(lines), "Abstract.").translate
+
+
+def test_cjk_font_with_equal_width_latin_letters_is_not_mono():
+    """MS 明朝などは半角の英字の送り幅がすべて同じだが、等幅の文章ではない（コードとして訳さなくしない）。"""
+    assert not _mono_profile("MS-Mincho", _CODE).mono
+    assert not _mono_profile("SimSun", _CODE).mono
+
+
+def test_widths_of_type3_fonts_are_compared_by_ratio():
+    """Type3 の /Widths は FontMatrix の単位で 1 より小さいことがある。差 0.5 以下でも揃っているとはしない。"""
+    from spectra.core.fonts import advance_widths, widths_are_uniform
+
+    assert not widths_are_uniform([0.25, 0.5, 0.6, 0.3] * 5)
+    assert widths_are_uniform([0.6] * 20)
+    assert advance_widths(b"[.5 .5 0.5]", cid=False) == [0.5, 0.5, 0.5]

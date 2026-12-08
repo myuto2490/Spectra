@@ -26,6 +26,7 @@ from .fonts import (
     is_math_span,
     is_mono_font,
     is_named_math_font,
+    is_named_mono_font,
     math_char_ratio,
 )
 from .models import (
@@ -190,7 +191,8 @@ class BlockStats:
         self.letters = self.digits = self.cjk = 0
         size_weight: dict[float, int] = defaultdict(int)
         plain_parts: list[str] = []
-        ordered: list[tuple[str, bool]] = []  # 数式でないスパンの (文字列, 等幅か)。元の順に
+        ordered: list[tuple[str, bool | None]] = []  # 数式でないスパンの (文字列, 等幅か)。元の順に。None は送り幅で等幅
+        width_mono = 0  # 送り幅だけで等幅としたフォントの文字数
         bold_chars = 0
         has_math = self.has_math = any(is_named_math_font(s.font) for s in block.spans)
         upright = 0  # 立体（斜体でない）の英字の数
@@ -207,10 +209,14 @@ class BlockStats:
             ):
                 self.math_chars += n
                 continue
-            mono = is_mono_font(span.font)
-            if mono:
+            if is_named_mono_font(span.font):
                 self.mono_chars += n
-            ordered.append((span.text, mono))
+                ordered.append((span.text, True))
+            elif is_mono_font(span.font):
+                width_mono += n
+                ordered.append((span.text, None))
+            else:
+                ordered.append((span.text, False))
             if span.is_bold:
                 bold_chars += n
             if not span.is_italic:
@@ -225,12 +231,26 @@ class BlockStats:
         self.letters = sum(c.isascii() and c.isalpha() for c in no_links)
         self.digits = sum(c.isdigit() for c in no_links)
         self.cjk = len(_CJK.findall(plain))
-        self.code_chars = _code_chars(ordered, self.mono_chars)
+        # 送り幅だけで等幅としたフォント（名前は不明）は、その文字がコードらしいときだけ等幅として数える。
+        # 送り幅が揃っていても英語の文章（作りの雑な PDF の /Widths、等幅の書体で組んだ要旨・見出し）は訳す
+        width_mono_is_code = bool(width_mono) and _looks_like_code("".join(t for t, m in ordered if m is None))
+        if width_mono_is_code:
+            self.mono_chars += width_mono
+        resolved = [(t, width_mono_is_code if m is None else m) for t, m in ordered]
+        self.code_chars = _code_chars(resolved, self.mono_chars)
         self.size = max(size_weight, key=size_weight.get) if size_weight else block.spans[0].size
         non_math = self.chars - self.math_chars
         self.all_bold = non_math > 0 and bold_chars >= non_math * 0.9
         self.rotated = any(abs(ln.direction[1]) > 1e-3 or ln.direction[0] < 0 for ln in block.lines)
         self.italic_only = self.letters > 0 and upright == 0
+
+
+_CODE_TOKEN = re.compile(r"\w\(|\w_\w|[{};]|[=!<>]=|->|::|\w\.\w+\(|\w\[")
+
+
+def _looks_like_code(text: str) -> bool:
+    """コードらしい書き方（"f(" "a_b" "{" ";" "==" "->" "x[") が 2 つ以上ある。英語の文には、ほとんど無い。"""
+    return len(_CODE_TOKEN.findall(text)) >= 2
 
 
 def _code_chars(ordered: list[tuple[str, bool]], mono_chars: int) -> int:

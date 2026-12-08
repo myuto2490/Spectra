@@ -1302,3 +1302,56 @@ def test_short_paper_first_page_body_starting_with_citations_is_translated():
     for needle in ("Smith, J.; Doe, K.", "Smith, John; Doe, Kate", "Smith, Jane; Doe, Karl", "Earlier maps of", "This short note describes"):
         d = _find(a, needle)
         assert d.translate, (needle, d.skip)
+
+
+def _plot_with_axis_text(page, *, ticks=True, row=("0", "25", "50", "75"), label="Travel time (s)"):
+    page.draw_rect((180, 190, 320, 305))
+    page.draw_line((183, 296), (315, 201))
+    for x, value in zip((190, 230, 270, 310), row):
+        if ticks:
+            page.draw_line((x, 301), (x, 305))
+        width = pymupdf.get_text_length(value, fontname="tiro", fontsize=10)
+        page.insert_text((x - width / 2, 318), value, fontname="tiro", fontsize=10)
+    width = pymupdf.get_text_length(label, fontname="tiro", fontsize=10)
+    page.insert_text((250 - width / 2, 329), label, fontname="tiro", fontsize=10)
+    page.insert_text((120, 354), "Figure 1. Measurements from the trial.", fontname="tiro", fontsize=10)
+    page.insert_text((120, 379), "The readings agreed with the expected range.", fontname="tiro", fontsize=10)
+
+
+def test_vector_plot_keeps_the_tick_labels_and_axis_title():
+    with _one_page(_plot_with_axis_text) as doc:
+        analysis = analyze_document(doc)
+    axis = _find(analysis, "Travel time")
+    assert len(axis.block.lines) == 2
+    assert axis.skip == SkipReason.FIGURE
+    assert _find(analysis, "Measurements from the trial").translate
+    assert _find(analysis, "The readings agreed").translate
+
+
+@pytest.mark.parametrize("ticks,row,label", [
+    (False, ("0", "25", "50", "75"), "Travel time (s)"),
+    (True, ("0", "25", "50", "75"), "The readings varied."),
+    (True, ("Jan", "Apr", "Jul", "Oct"), "Monthly averages"),
+])
+def test_short_text_below_plot_requires_tick_evidence(ticks, row, label):
+    with _one_page(lambda page: _plot_with_axis_text(page, ticks=ticks, row=row, label=label)) as doc:
+        analysis = analyze_document(doc)
+    assert _find(analysis, label).translate
+
+
+def test_vector_plot_keeps_tick_numbers_combined_into_one_span():
+    def draw(page):
+        page.draw_rect((180, 190, 320, 305))
+        page.draw_line((183, 296), (315, 201))
+        for x in (185, 210, 235, 262.5, 280, 295):
+            page.draw_line((x, 301), (x, 305))
+        for x, text in ((182.5, "0"), (205, "25"), (230, "50"), (255, "100 125150")):
+            page.insert_text((x, 318), text, fontname="tiro", fontsize=10)
+        page.insert_text((220, 329), "Travel time (s)", fontname="tiro", fontsize=10)
+
+    with _one_page(draw) as doc:
+        analysis = analyze_document(doc)
+    axis = _find(analysis, "Travel time")
+    assert len(axis.block.lines) == 2
+    assert any("125150" in span.text for span in axis.block.lines[0].spans)
+    assert axis.skip == SkipReason.FIGURE

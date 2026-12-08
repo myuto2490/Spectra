@@ -69,10 +69,17 @@ def base_name(font: str) -> str:
     return _SUBSET_PREFIX.sub("", font or "")
 
 
+@lru_cache(maxsize=1024)
+def _name_info(font: str) -> tuple[str, bool, bool]:
+    """フォント名から決まること（基本名、番号名の Adv か、名前で数式か）。解析の間に何度も引くので覚えておく。"""
+    name = base_name(font)
+    return name, bool(_ADV_NUMBERED.match(name)), _is_named_math_font(name)
+
+
 def is_math_font(font: str) -> bool:
     """数式・記号のフォントか（名前、または文書の中での使われ方から）。"""
-    name = base_name(font)
-    if _ADV_NUMBERED.match(name):
+    name, adv, named = _name_info(font)
+    if adv:
         return name not in _TEXT_FONTS.get()
     profile = _PROFILE.get()
     if profile is not None:
@@ -80,7 +87,7 @@ def is_math_font(font: str) -> bool:
             return True
         if name in profile.text:
             return False
-    return _is_named_math_font(name)
+    return named
 
 
 def is_named_math_font(font: str) -> bool:
@@ -185,8 +192,11 @@ def is_symbol_run(text: str) -> bool:
     フォントによらず、長さによらない（"αβ∑√∞∫" のような記号の列を、訳文に文字として渡さない）。
     ASCII の "=" "+" や英字・数字・句読点を含むものと、ギリシャ語の語句（2 文字以上のギリシャ文字の語）は当たらない。
     """
-    chars = [c for c in text if not c.isspace()]
-    if not chars or not all(c in _MATH_CHARS or _GARBLED.match(c) for c in chars):
+    t = text.strip()
+    if not t or (t[0] not in _MATH_CHARS and not _GARBLED.match(t[0])):
+        return False  # ほとんどのスパン（英字で始まる）は、ここで決まる
+    chars = [c for c in t if not c.isspace()]
+    if not all(c in _MATH_CHARS or _GARBLED.match(c) for c in chars):
         return False
     if all(c.isalpha() for c in chars):
         # ギリシャ文字だけなら、1 文字ずつの変数（"α β γ"）のときだけ。"φως και γη" はギリシャ語の語句

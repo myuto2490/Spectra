@@ -81,6 +81,40 @@ def test_popover_shows_the_annotation(app):
     assert note.kind_row.isHidden() and note.quote.isHidden()  # 付箋は種類を切り替えない
 
 
+@pytest.mark.parametrize("appearance", ["light", "dark"])
+def test_popover_panel_is_opaque(app, appearance):
+    """吹き出しのパネルの地は不透明（後ろの論文の文字が透けない）。外側の影の余白だけを透かす。"""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor
+
+    from spectra.ui import theme
+    from spectra.ui.annotation_popover import AnnotationPopover
+
+    theme.set_appearance(appearance)
+    try:
+        theme.apply(app)
+        p = AnnotationPopover(Ann("a"))
+        p.popup_at(QPoint(40, 40))
+        img = p.grab().toImage()
+        surface = QColor(theme.current().surface)
+        comment = p.comment.geometry()
+        # 子の部品の無いところ: コメント欄の左の余白、種類のボタンの行と引用の間、コメント欄の下の余白
+        points = [
+            QPoint(comment.left() - 6, comment.center().y()),
+            QPoint(comment.center().x(), (p.kind_row.geometry().bottom() + p.quote.geometry().top()) // 2),
+            QPoint(comment.center().x(), p.status.geometry().bottom() + 6),
+        ]
+        for pt in points:
+            c = img.pixelColor(pt)
+            assert c.alpha() == 255, (appearance, pt)
+            assert c.rgb() == surface.rgb(), (appearance, pt, c.name())
+        assert img.pixelColor(0, 0).alpha() < 255  # 影の外の角は透かす（窓の四角が見えない）
+        assert p.pos() + p.panel_rect().toRect().topLeft() == QPoint(40, 40)  # パネルの左上は、指定した位置のまま
+        p.close()
+    finally:
+        theme.set_appearance("auto")
+
+
 def test_popover_changes_color_and_kind_through_the_library(app):
     from spectra.ui.annotation_popover import AnnotationPopover
 

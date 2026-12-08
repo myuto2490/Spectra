@@ -87,7 +87,9 @@ def _analyze(
     body_size = estimate_body_size(all_blocks)
     body_font = estimate_body_font(all_blocks)
     # 抽出・本文の推定は名前だけで判定し、ブロックの判定からは、文書の中での使われ方による判定も加える
-    profile = build_font_profile(((s.font, s.text) for b in all_blocks for s in b.spans), body_font)
+    profile = build_font_profile(
+        ([(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines), body_font
+    )
     for name, reason in profile.reasons.items():
         log.debug("font %s: %s", name, reason)
     with font_profile(profile):

@@ -259,38 +259,55 @@ class _Usage:
     symbols: int = 0
     chars: int = 0
     has_word: bool = False
+    in_word: int = 0  # 前後とも空白なしで英字 2 字以上に挟まれたスパン（"non" "−" "linear"）
 
 
-def build_font_profile(spans: Iterable[tuple[str, str]], body_font: str = "") -> FontProfile:
-    """spans（フォント名, 文字列）の並びから、文書のフォントの判定を作る。
+_ENDS_WITH_LETTERS = re.compile(r"[A-Za-z]{2}$")
+_STARTS_WITH_LETTERS = re.compile(r"^[A-Za-z]{2}")
+
+
+def build_font_profile(lines: Iterable[Iterable[tuple[str, str]]], body_font: str = "") -> FontProfile:
+    """行ごとのスパン（フォント名, 文字列）の並びから、文書のフォントの判定を作る。
 
     数式とするのは、名前で数式でも番号名の Elsevier のフォントでもなく、本文のフォント（body_font）でもなく、
     文書全体で英字の続き（英単語・合字の "ff"）を 1 つも組まず、1 文字のスパンが多く、組む文字（句読点を含む）の
     多くが数式の記号のもの。句読点（"/" など）が多いフォントは、本文の URL などを組むことがあるので数式としない。
+    語の途中の字（"non−linear" の "−"、代替フォントの "é"）を 1 つでも組むフォントは、数式とすると語の途中に
+    プレースホルダが入るので、数式としない。
     本文用の名前のフォントでも、その文書で "=" "+" などの演算子だけを組んでいれば数式とする。
     """
     usage: dict[str, _Usage] = defaultdict(_Usage)
     body = base_name(body_font)
-    for font, text in spans:
-        name = base_name(font)
-        t = text.strip()
-        if not t or name == body or _ADV_NUMBERED.match(name) or _is_named_math_font(name):
-            continue
-        u = usage[name]
-        u.spans += 1
-        u.single += len(t) == 1
-        if not u.has_word and _LETTER_RUN.search(t):
-            u.has_word = True
-        for c in t:
-            if not c.isspace():
-                u.chars += 1
-                u.symbols += _is_math_symbol(c)
+    for line in lines:
+        spans = list(line)
+        for i, (font, text) in enumerate(spans):
+            name = base_name(font)
+            t = text.strip()
+            if not t or name == body or _ADV_NUMBERED.match(name) or _is_named_math_font(name):
+                continue
+            u = usage[name]
+            u.spans += 1
+            u.single += len(t) == 1
+            if not u.has_word and _LETTER_RUN.search(t):
+                u.has_word = True
+            if (
+                t == text
+                and 0 < i < len(spans) - 1
+                and _ENDS_WITH_LETTERS.search(spans[i - 1][1])
+                and _STARTS_WITH_LETTERS.match(spans[i + 1][1])
+            ):
+                u.in_word += 1
+            for c in t:
+                if not c.isspace():
+                    u.chars += 1
+                    u.symbols += _is_math_symbol(c)
     math: set[str] = set()
     reasons: dict[str, str] = {}
     for name, u in usage.items():
         if (
             u.spans >= _MIN_SPANS
             and not u.has_word
+            and not u.in_word
             and u.single >= u.spans * _MIN_SINGLE
             and u.symbols >= _MIN_SYMBOLS
             and u.symbols >= u.chars * _MIN_SYMBOL_SHARE

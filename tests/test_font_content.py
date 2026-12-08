@@ -68,7 +68,7 @@ _OPS = ["=", "+", "<", "×", "±", "−", "≤", "=", "+", "α", "β", "="]
 def _profile(spans, body="Times-Roman"):
     from spectra.core.fonts import build_font_profile
 
-    return build_font_profile(spans, body)
+    return build_font_profile([[s] for s in spans], body)
 
 
 def _prose(font="Times-Roman"):
@@ -223,3 +223,21 @@ def test_math_by_content_does_not_start_glossary_entries_or_subscripts():
     with font_profile(profile):
         assert not _glossary_entry_start(entry, 10.0)
         assert not _subscripts(sub)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        pytest.param([("non", "−", "linear"), ("there", "−", "fore"), ("app", "−", "roximately")], id="minus-as-hyphen"),
+        pytest.param([("me", "é", "surement"), ("caf", "é", "teria")], id="accent-inside-word"),
+    ],
+)
+def test_font_that_sets_a_character_inside_a_word_is_not_math(words):
+    """語の途中の字を組むフォントは、ほかに "μ" "−" を単独で組んでいても数式としない（語の途中を保護しない）。"""
+    from spectra.core.fonts import build_font_profile
+
+    lines = [[("Times-Roman", a), ("Qzqalt", m), ("Times-Roman", b)] for a, m, b in words]
+    lines += [[("Times-Roman", "a value of 5 "), ("Qzqalt", c), ("Times-Roman", " 2 is used")] for c in "μ−±μ−±"]
+    assert not build_font_profile(lines, "Times-Roman").math
+    # 語の途中に無ければ（単独の記号だけなら）数式
+    assert build_font_profile(lines[len(words):], "Times-Roman").math == {"Qzqalt"}

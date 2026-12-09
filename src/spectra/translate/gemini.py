@@ -20,7 +20,7 @@ from typing import ClassVar
 
 import httpx
 
-from ..core.markup import placeholder
+from ..core.markup import _TAG, placeholder, placeholders_match
 from ..core.options import Formality, TranslateOptions
 from ..core.textnorm import is_degenerate, looks_untranslated, needs_translation
 from .base import Translator, Usage
@@ -83,10 +83,22 @@ _RESPONSE_SCHEMA = {
     },
 }
 # 返ってきたタグの表記ゆれ（<x id='0'></x> など）も受け付ける
-_TAG = re.compile(r"""<x\s+id\s*=\s*["']?(\d+)["']?\s*/?>(?:\s*</x>)?""", re.IGNORECASE)
 # 受信時に残すタグ：保護要素 <x id="N"/> と太字 <b> </b>
 _KEEP = re.compile(_TAG.pattern + r"|<(/?)b\s*>", re.IGNORECASE)
+# 応答の本文の上限（展開後のバイト数）。出力の上限 32768 トークンの訳文でも、数百 KB に収まる
+MAX_RESPONSE_BYTES = 8_000_000
 _BLOCKED = {"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "OTHER", "LANGUAGE"}
+# ログに出してよい finishReason（API の列挙値）。これ以外の値は、外部の文字列なので "unknown" として出す
+_FINISH_REASONS = _BLOCKED | {"STOP", "MAX_TOKENS", "FINISH_REASON_UNSPECIFIED", "MALFORMED_FUNCTION_CALL"}
+
+
+def _as_dict(value: object) -> dict:
+    """応答の入れ子の値。辞書でなければ（None・リスト・文字列など）空の辞書とみなす。"""
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: object) -> list:
+    return value if isinstance(value, list) else []
 
 
 def system_prompt(options: TranslateOptions) -> str:
@@ -109,6 +121,12 @@ def system_prompt(options: TranslateOptions) -> str:
 7. 句読点は「、」「。」を使い、英数字は半角のままにする。漢字は日本語で一般的な字体を使い、中国語の簡体字を使わない。
    括弧の内側に空白を入れない。中身が英数字だけの括弧（引用など）は半角の ( ) を使う。
 8. 訳文以外の説明や注記は書かない。"""
+
+
+# 英語のまま返った文を、最後に 1 件だけ送り直すときに足す規則（送り直し専用。キャッシュの名前空間は変えない）
+INSIST_RULE = """
+9. この要素は、前回の依頼で英語のまま返されました。英語の文なので、必ず日本語に訳してください。
+   原語のまま残してよいのは、規則 4・5 の固有名詞・略語・変数名などだけです。原文をそのまま返さないでください。"""
 
 
 class ModelUnavailableError(TranslatorError):
@@ -309,7 +327,7 @@ class GeminiTranslator(Translator):
             self._good_response()
         if result is not None and len(result) == len(texts):
             if len(texts) > 1:
-                bad = [i for i, (s, t) in enumerate(zip(texts, result)) if t is None or not t.strip() or looks_untranslated(s, t)]
+                bad = [i for i, (s, t) in enumerate(zip(texts, result)) if _unusable(s, t)]
                 if bad:
                     self._log_bad(texts, result, bad)
                     self._resend(texts, result, bad, budget)
@@ -323,8 +341,18 @@ class GeminiTranslator(Translator):
                 log.warning("gemini: one item came back empty")
                 return [""]
             elif looks_untranslated(s, t):
+                # 最後に 1 回だけ、「必ず日本語に訳す」規則を足して送り直す（残りの回数があるときだけ）
+                if budget[0] >= 1:
+                    budget[0] -= 1
+                    insisted = self._insist(s)
+                    if insisted is not None:
+                        log.info("gemini: one item came back in English; translated when asked again firmly")
+                        return [insisted]
                 log.warning("gemini: one item came back in English")
                 return [None]
+            elif not placeholders_match(s, t):
+                # 訳を優先する（parse が要素を直して描く。呼び出し側はキャッシュに入れず、次の翻訳で訳し直す）
+                log.warning("gemini: one item came back with missing or mixed-up placeholders; using it as it is")
             return result
         # 件数が合わない・ブロックされた場合は分割してやり直す（1 件でも訳せなければ None）
         if len(texts) == 1:
@@ -336,6 +364,26 @@ class GeminiTranslator(Translator):
             budget[0] -= 2
         mid = len(texts) // 2
         return self._translate_batch(texts[:mid], budget, resending) + self._translate_batch(texts[mid:], budget, resending)
+
+    def _insist(self, text: str) -> str | None:
+        """英語のまま返った 1 件を、強い指示（INSIST_RULE）で送り直す。訳されて返れば訳文、だめなら None。
+
+        この送り直しは「おまけ」なので、回数の上限・混雑・通信の失敗などでも例外を上に出さない（_resend と同じ扱い。
+        出すと、訳せていたバッチまで失敗になり、待ってから最初から送り直すことになる）。
+        """
+        try:
+            result = self._request([{"id": 0, "text": _unescape(text)}], insist=True)
+        except _BlockedError:
+            return None
+        except (RateLimitError, ServiceError, NetworkError, ModelUnavailableError, QuotaExceededError,
+                httpx.TimeoutException, httpx.TransportError) as e:
+            if isinstance(e, QuotaExceededError) and self.key is not None and self.quota is not None:
+                self.quota.mark(self.key.id, self.model)
+            log.warning("gemini: gave up asking again firmly after %s", type(e).__name__)
+            return None
+        if result is None or len(result) != 1 or _rank(text, result[0]) == 0:
+            return None
+        return result[0]
 
     def _resend(self, texts: list[str], result: list[str | None], bad: list[int], budget: list[int]) -> None:
         """崩れた・英語のまま・空で返った項目（bad）だけを送り直し、result を書き換える。
@@ -364,10 +412,12 @@ class GeminiTranslator(Translator):
                 log.warning("gemini: stopped resending items after %s", type(e).__name__)
                 break
             for i, t in zip(group, answers):
-                result[i] = t
+                # 送り直しで英語のまま・崩れて返っても、最初の、要素だけが合わない訳は捨てない
+                if _rank(texts[i], t) >= _rank(texts[i], result[i]):
+                    result[i] = t
             sent.update(group)
         for i in bad:
-            if i not in sent and result[i] is not None and result[i].strip():
+            if i not in sent and _rank(texts[i], result[i]) == 0 and result[i] is not None and result[i].strip():
                 result[i] = None  # 送り直せなかった、英語のまま返った項目
 
     def _log_bad(self, texts: list[str], result: list[str | None], bad: list[int]) -> None:
@@ -379,17 +429,33 @@ class GeminiTranslator(Translator):
         echoed = sum(1 for i in bad if result[i] is not None and result[i] == texts[i])
         empty = sum(1 for i in bad if result[i] is not None and not result[i].strip())
         garbled = sum(1 for i in bad if result[i] is None)
-        english = len(bad) - echoed - empty - garbled
+        tags = sum(
+            1
+            for i in bad
+            if result[i] is not None and result[i].strip() and not looks_untranslated(texts[i], result[i])
+        )
+        english = len(bad) - echoed - empty - garbled - tags
         needed = [i for i, s in enumerate(texts) if needs_translation(s)]
         whole = bool(needed) and set(needed) <= set(bad)
         log.warning(
-            "gemini: %d of %d items came back untranslated (echoed %d, other English %d, empty %d, garbled %d%s); "
-            "model=%s, batch of %d chars",
-            len(bad), len(texts), echoed, english, empty, garbled, "; whole batch" if whole else "",
+            "gemini: %d of %d items came back untranslated (echoed %d, other English %d, empty %d, garbled %d, "
+            "placeholders %d%s); model=%s, batch of %d chars",
+            len(bad), len(texts), echoed, english, empty, garbled, tags, "; whole batch" if whole else "",
             self.model, sum(len(t) for t in texts),
         )
 
-    def _request(self, items: list[dict]) -> list[str | None] | None:
+    def _post(self, url: str, body: dict) -> httpx.Response:
+        """POST して、本文を MAX_RESPONSE_BYTES（展開後）までだけ読んだ応答を返す。超えたら ServiceError。"""
+        with self.client.stream("POST", url, headers=self._headers(), json=body) as r:
+            data = bytearray()
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ServiceError("Gemini の応答が大きすぎます")
+            headers = {"content-type": r.headers.get("content-type", "")}
+            return httpx.Response(r.status_code, headers=headers, content=bytes(data), request=r.request)
+
+    def _request(self, items: list[dict], insist: bool = False) -> list[str | None] | None:
         config: dict = {
             "responseMimeType": "application/json",
             "responseSchema": _RESPONSE_SCHEMA,
@@ -400,20 +466,20 @@ class GeminiTranslator(Translator):
         if idx < len(levels):
             config["thinkingConfig"] = {"thinkingLevel": levels[idx]}
         body = {
-            "systemInstruction": {"parts": [{"text": system_prompt(self.options)}]},
+            "systemInstruction": {"parts": [{"text": system_prompt(self.options) + (INSIST_RULE if insist else "")}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps(items, ensure_ascii=False)}]}],
             "generationConfig": config,
         }
         url = f"{API_BASE}/models/{self.model}:generateContent"
-        r = self.client.post(url, headers=self._headers(), json=body)
+        r = self._post(url, body)
         if r.status_code == 400 and "thinkingConfig" in config and "thinking" in r.text.lower():
             # その思考レベルに対応していないモデルは、次のレベル（最後は指定なし）で送り直す
             self._thinking_index[self.model] = idx + 1
-            return self._request(items)
+            return self._request(items, insist)
         self._raise_for_status(r)
         try:
             data = r.json()
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # 深すぎる入れ子も、解釈できない応答として扱う
             raise ServiceError("Gemini の応答を解釈できませんでした") from e
         if not isinstance(data, dict):
             raise ServiceError("Gemini の応答を解釈できませんでした")
@@ -421,19 +487,24 @@ class GeminiTranslator(Translator):
 
     @staticmethod
     def _parse(data: dict, expected: int) -> list[str | None] | None:
-        if data.get("promptFeedback", {}).get("blockReason"):
+        # 入れ子の型は想定しない（null・リスト・文字列が来ても、崩れた応答として扱う）
+        data = _as_dict(data)
+        if _as_dict(data.get("promptFeedback")).get("blockReason"):
             raise _BlockedError
-        candidates = data.get("candidates") or []
+        candidates = _as_list(data.get("candidates"))
         if not candidates:
             raise _BlockedError
-        cand = candidates[0]
-        if cand.get("finishReason") in _BLOCKED:
+        cand = _as_dict(candidates[0])
+        finish = cand.get("finishReason")
+        finish = finish if isinstance(finish, str) and finish in _FINISH_REASONS else ("unknown" if finish else "none")
+        if finish in _BLOCKED:
             raise _BlockedError
-        text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought"))
+        parts = [_as_dict(p) for p in _as_list(_as_dict(cand.get("content")).get("parts"))]
+        text = "".join(p["text"] for p in parts if isinstance(p.get("text"), str) and not p.get("thought"))
         try:
             arr = json.loads(text)
-        except ValueError:
-            log.warning("gemini: response is not valid JSON (finishReason=%s)", cand.get("finishReason"))
+        except (ValueError, RecursionError):
+            log.warning("gemini: response is not valid JSON (finishReason=%s)", finish)
             return None
         if not isinstance(arr, list):
             return None
@@ -457,26 +528,30 @@ class GeminiTranslator(Translator):
     def _raise_for_status(r: httpx.Response) -> None:
         if r.status_code < 400:
             return
+        # エラーの本文は、分類（キーが正しくない・1 日の上限など）にだけ使う。外部の自由記述（message）は、
+        # ログ・例外・画面に出さない
         status, message, reasons, retry_after, per_day = "", "", set(), None, False
-        with contextlib.suppress(ValueError, AttributeError, TypeError):
-            err = r.json().get("error", {})
-            status, message = err.get("status", ""), err.get("message", "")
-            for d in err.get("details", []) or []:
-                if d.get("reason"):
+        with contextlib.suppress(ValueError, AttributeError, TypeError, RecursionError):
+            err = _as_dict(_as_dict(r.json()).get("error"))
+            status = err.get("status") if isinstance(err.get("status"), str) else ""
+            message = err.get("message") if isinstance(err.get("message"), str) else ""
+            for d in map(_as_dict, _as_list(err.get("details"))):
+                if isinstance(d.get("reason"), str):
                     reasons.add(d["reason"])
                 if d.get("retryDelay"):
-                    delay = float(str(d["retryDelay"]).rstrip("s") or 0)
+                    delay = float(str(d["retryDelay"])[:32].rstrip("s") or 0)
                     retry_after = delay if math.isfinite(delay) and delay > 0 else None
-                for v in d.get("violations", []) or []:
-                    if "perday" in (v.get("quotaId", "") + v.get("quotaMetric", "")).lower():
+                for v in map(_as_dict, _as_list(d.get("violations"))):
+                    quota = f"{v.get('quotaId', '')}{v.get('quotaMetric', '')}"
+                    if "perday" in quota.lower():
                         per_day = True
         low = message.lower()
         if "API_KEY_INVALID" in reasons or "api key not valid" in low or r.status_code == 401:
             raise AuthenticationError(hint="Google AI Studio で発行した API キーを確認してください。")
         if r.status_code == 403:
-            raise AuthenticationError(message or "アクセスが拒否されました。", hint="API キーの制限や、Gemini API が使える地域かを確認してください。")
+            raise AuthenticationError("アクセスが拒否されました。", hint="API キーの制限や、Gemini API が使える地域かを確認してください。")
         if r.status_code == 404:
-            raise ModelUnavailableError(message, hint="設定で別のモデルを選んでください。")
+            raise ModelUnavailableError("モデルが見つかりません（HTTP 404）。", hint="設定で別のモデルを選んでください。")
         if r.status_code == 429 or status == "RESOURCE_EXHAUSTED":
             if per_day or "per day" in low:
                 raise QuotaExceededError()
@@ -485,7 +560,21 @@ class GeminiTranslator(Translator):
             raise err
         if r.status_code >= 500:
             raise ServiceError(f"HTTP {r.status_code}（Gemini が混み合っています）")
-        raise TranslatorError(f"Gemini がリクエストを拒否しました（HTTP {r.status_code}）{': ' + message if message else ''}")
+        raise TranslatorError(f"Gemini がリクエストを拒否しました（HTTP {r.status_code}）")
+
+
+def _unusable(source: str, translated: str | None) -> bool:
+    """崩れた・空・英語のまま・数式などの要素を落とした（取り違えた）答え。送り直す。"""
+    if translated is None or not translated.strip():
+        return True
+    return looks_untranslated(source, translated) or not placeholders_match(source, translated)
+
+
+def _rank(source: str, translated: str | None) -> int:
+    """訳の良さ。2: そのまま使える、1: 訳されているが数式などの要素が合わない（parse で直して使う）、0: 使えない。"""
+    if translated is None or not translated.strip() or looks_untranslated(source, translated):
+        return 0
+    return 2 if placeholders_match(source, translated) else 1
 
 
 def _shrinking_groups(items: list[int], count: int) -> list[list[int]]:

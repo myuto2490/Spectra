@@ -85,11 +85,11 @@ def test_update_check_setting_and_check_now(dialog, monkeypatch):
     from spectra.ui import update_prompt
 
     d = make()
-    assert settings.update_check == "ask" and not d.update_check.isChecked()  # 未回答はオフとして表示
-    d.update_check.setChecked(True)
-    assert settings.update_check == "on"
+    assert settings.update_check == "on" and d.update_check.isChecked()  # 既定でオン
     d.update_check.setChecked(False)
     assert settings.update_check == "off"
+    d.update_check.setChecked(True)
+    assert settings.update_check == "on"
 
     calls = []
 

@@ -15,6 +15,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import uuid
@@ -24,6 +25,15 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..config import paths
+from ..config.private import (
+    FILE_MODE,
+    private_dir,
+    private_sqlite,
+    tighten,
+    tighten_tree,
+    write_atomic,
+    write_private_text,
+)
 from ..core.pipeline import open_document
 from . import annotations as A
 from .errors import LibraryError, PaperNotFound
@@ -47,6 +57,13 @@ log = logging.getLogger(__name__)
 DB_NAME = "library.sqlite3"
 STATE_DB_NAME = "state.sqlite3"
 TRASH_DAYS = 30
+SYNC_DB_NAME = "sync.sqlite3"  # 同期の記録（spectra.library.sync が作る）
+# DB 一式（復元で入れ替えるもの）
+DB_FILES = tuple(f"{n}{s}" for n in (DB_NAME, STATE_DB_NAME, SYNC_DB_NAME) for s in ("", "-wal", "-shm"))
+RESTORE_MARKER = "restoring.json"  # 復元の入れ替えの途中の印（退避したフォルダの中。退避した DB の名前を書く）
+MIGRATION_BACKUP_NAME = "before-migration"  # library-backups/ の中の、移行の前のバックアップ（直近 1 世代）
+RESTORE_README = "README.txt"
+MIGRATION_PENDING = "migration-pending"  # バックアップの中の印。移行が全部終わるまで残し、その間はバックアップを作り直さない
 
 # 1 要素が 1 バージョン。PRAGMA user_version に適用済みの数を記録し、足りない分を順に流す。
 # 既存の要素は書き換えず、変更は末尾に追加すること。
@@ -147,7 +164,14 @@ _TEXT_FIELDS = ("title", "venue", "volume", "issue", "pages", "doi", "arxiv_id",
 class Library:
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root else paths.library_dir()
-        (self.root / "files").mkdir(parents=True, exist_ok=True)
+        # ライブラリ（論文・書誌情報・ノート・注釈）は持ち主だけが読めるようにする（フォルダは 700、DB は 600）
+        private_dir(self.root)
+        # 前回、復元や移行の前のバックアップの入れ替えの途中で止まっていたら、DB を開く（無ければ作る）前に戻す
+        _recover_interrupted_restore(self.root)
+        _recover_migration_backup(self.root)
+        private_dir(self.root / "files")
+        for name in (DB_NAME, STATE_DB_NAME):
+            private_sqlite(self.root / name)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.root / DB_NAME), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -155,11 +179,28 @@ class Library:
         self._quiet = threading.local()
         with self._lock:
             self._db.execute("PRAGMA foreign_keys=ON")
-            self._db.execute("PRAGMA journal_mode=WAL")
-            self._migrate()
+            # 版の確認は、どちらの DB にも書き込む前に両方について行う（state だけが新しいときに、
+            # library.sqlite3 だけが先に移行された状態で止まらないように）
+            self._check_version("main", len(MIGRATIONS))
             self._db.execute("ATTACH DATABASE ? AS state", (str(self.root / STATE_DB_NAME),))
+            self._check_version("state", len(STATE_MIGRATIONS))
+            backup = self._backup_before_migration()
+            self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA state.journal_mode=WAL")
-            self._migrate_state()
+            try:  # 移行の失敗だけを「更新できませんでした」にする（WAL の設定の失敗は、そのままの例外で出す）
+                self._migrate()
+                self._migrate_state()
+            except sqlite3.Error as e:
+                log.exception("library migration failed")
+                self._db.close()
+                hint = (
+                    f"移行の前のバックアップが {backup} にあります。戻し方は、そのフォルダの {RESTORE_README} を見てください。"
+                    if backup
+                    else f"ライブラリのフォルダ（{self.root}）に書き込めるかを確かめてください。"
+                )
+                raise LibraryError("ライブラリを新しい形式に更新できませんでした。", hint=hint) from e
+            # 移行が全部終わったので、次の移行では新しくバックアップを取ってよい
+            (migration_backup_dir(self.root) / MIGRATION_PENDING).unlink(missing_ok=True)
             self._db.execute(NOTES_TABLE)
             self._db.execute(ANNOTATIONS_TABLE)
             self._db.execute(ANNOTATIONS_INDEX)
@@ -181,14 +222,71 @@ class Library:
                 raise
             self._db.execute("COMMIT")
 
-    def _migrate(self) -> None:
-        version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
-        if version > len(MIGRATIONS):
+    def _version(self, schema: str) -> int:
+        return int(self._db.execute(f"PRAGMA {schema}.user_version").fetchone()[0])
+
+    def _check_version(self, schema: str, known: int) -> None:
+        """schema の版がこのアプリの知っている数より大きければ、何も書かずに閉じて止まる。"""
+        if self._version(schema) > known:
             self._db.close()
             raise LibraryError(
                 "新しいバージョンの Spectra で作成されたライブラリです。",
                 hint="Spectra を最新版に更新してください。",
             )
+
+    def _backup_before_migration(self) -> Path | None:
+        """移行が走るときだけ、その前に DB を library-backups/before-migration/ に写す（直近 1 世代。PDF は写さない）。
+
+        新しいライブラリ（まだ何も入っていない版 0）と、移行がないときは何もしない。写せなければ、何も変えずに止まる。
+        前の移行が途中で失敗したまま（印 MIGRATION_PENDING が残っている）で、DB の版がバックアップのときより進んでいれば、
+        作り直さずにそのバックアップを使う（途中まで移行した DB で上書きすると、移行の前の内容を取り戻せなくなる）。
+        版がバックアップのときと同じなら、DB は移行の前の中身のまま（移行は 1 段ずつトランザクション）なので取り直す
+        （バックアップから戻した後に、古い版で加えた変更を含めるため）。
+        """
+        main, state = self._version("main"), self._version("state")
+        if main == 0 or (main >= len(MIGRATIONS) and state >= len(STATE_MIGRATIONS)):
+            return None
+        folder = migration_backup_dir(self.root)
+        if (folder / MIGRATION_PENDING).is_file() and (folder / DB_NAME).is_file():
+            try:
+                taken = json.loads((folder / MIGRATION_PENDING).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                taken = None
+            if taken != {"main": main, "state": state}:
+                log.info("keeping the backup of an unfinished migration")
+                return folder
+        tmp, old = folder.with_name(folder.name + ".tmp"), folder.with_name(folder.name + ".old")
+        try:
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.backup_to(tmp)
+            write_private_text(tmp / RESTORE_README, _restore_readme(self.root, main, state))
+            write_private_text(tmp / MIGRATION_PENDING, json.dumps({"main": main, "state": state}))
+            # 前の世代は、新しい写しが揃ってから入れ替える（途中で失敗したら、前の世代を元の名前に戻す）
+            shutil.rmtree(old, ignore_errors=True)
+            moved = folder.exists()
+            if moved:
+                folder.rename(old)
+            try:
+                tmp.rename(folder)
+            except OSError:
+                if moved and not folder.exists():
+                    old.rename(folder)
+                raise
+            shutil.rmtree(old, ignore_errors=True)
+        except (OSError, sqlite3.Error) as e:
+            shutil.rmtree(tmp, ignore_errors=True)
+            log.exception("backup before migration failed")
+            self._db.close()
+            raise LibraryError(
+                "ライブラリを新しい形式に更新する前の、バックアップを作れませんでした。ライブラリは変更していません。",
+                hint=f"{folder.parent} に書き込めるか、空き容量があるかを確かめてから、もう一度起動してください。",
+            ) from e
+        log.info("backed up the library before migration (library %d, state %d)", main, state)
+        return folder
+
+    def _migrate(self) -> None:
+        self._check_version("main", len(MIGRATIONS))
+        version = self._version("main")
         for number, script in enumerate(MIGRATIONS[version:], version + 1):
             log.info("migrating library to version %d", number)
             try:
@@ -199,13 +297,8 @@ class Library:
                 raise
 
     def _migrate_state(self) -> None:
-        version = int(self._db.execute("PRAGMA state.user_version").fetchone()[0])
-        if version > len(STATE_MIGRATIONS):
-            self._db.close()
-            raise LibraryError(
-                "新しいバージョンの Spectra で作成されたライブラリです。",
-                hint="Spectra を最新版に更新してください。",
-            )
+        self._check_version("state", len(STATE_MIGRATIONS))
+        version = self._version("state")
         for number, script in enumerate(STATE_MIGRATIONS[version:], version + 1):
             try:
                 self._db.executescript(
@@ -263,10 +356,11 @@ class Library:
     def backup_to(self, folder: Path) -> Path:
         """DB（library.sqlite3・state.sqlite3）を folder にコピーする（PDF はコピーしない）。WAL のままでも一貫した写しを作る。"""
         folder = Path(folder)
-        folder.mkdir(parents=True, exist_ok=True)
+        private_dir(folder.parent)  # library-backups/（中身は持ち主だけが読めるように）
+        private_dir(folder)
         with self._lock:
             for schema, name in (("main", DB_NAME), ("state", STATE_DB_NAME)):
-                dest = sqlite3.connect(str(folder / name))
+                dest = sqlite3.connect(str(private_sqlite(folder / name)))
                 try:
                     self._db.backup(dest, name=schema)
                 finally:
@@ -316,17 +410,14 @@ class Library:
         now = time.time()
         try:
             with self._tx() as db:
-                cur = db.execute(
-                    "INSERT INTO papers (sha256, file_name, source_path, page_count, added_at, updated_at, meta_status)"
-                    " VALUES (?, ?, ?, ?, ?, ?, 'pending')",
-                    (sha, path.name, str(path.resolve()), page_count, now, now),
+                paper_id = self._next_paper_id(db)
+                db.execute(
+                    "INSERT INTO papers (id, sha256, file_name, source_path, page_count, added_at, updated_at, meta_status)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')",
+                    (paper_id, sha, path.name, str(path.resolve()), page_count, now, now),
                 )
-                paper_id = int(cur.lastrowid)
                 self._write_metadata(paper_id, md)
-                folder = self.root / "files" / str(paper_id)
-                if folder.exists():  # 以前の取り込みの残骸（id は再利用されないが念のため）
-                    shutil.rmtree(folder)
-                _write_atomic(folder / "original.pdf", data)
+                _write_atomic(self.root / "files" / str(paper_id) / "original.pdf", data)
         except sqlite3.IntegrityError:
             # 別スレッドが同じファイルを先に取り込んだ
             if existing := self.find_by_sha(sha):
@@ -334,6 +425,25 @@ class Library:
             raise
         self._emit("added", paper_id, sha)
         return AddResult(self._require(paper_id), "new")
+
+    def _next_paper_id(self, db: sqlite3.Connection) -> int:
+        """新しい論文の ID。DB の採番と、files/ に残っているフォルダの ID の、どちらよりも後にする。
+
+        バックアップから DB を戻すと採番も戻るが、その後に追加した論文の files/<id>/ は残る。同じ ID を使い回すと、
+        残っている PDF を消すか、別の論文のものとして見せてしまうので、残っているフォルダの ID は飛ばす（フォルダは消さない）。
+        """
+        largest = int(db.execute("SELECT COALESCE(MAX(id), 0) FROM papers").fetchone()[0])
+        seq = db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'papers'").fetchone()
+        largest = max(largest, int(seq[0]) if seq else 0, self._largest_file_id())
+        return largest + 1
+
+    def _largest_file_id(self) -> int:
+        """files/ の下にある、数字の名前のフォルダ・ファイルの最大の ID（無ければ 0）。"""
+        try:
+            ids = [int(p.name) for p in (self.root / "files").iterdir() if p.name.isascii() and p.name.isdigit() and len(p.name) <= 15]
+        except OSError:
+            ids = []
+        return max(ids, default=0)
 
     def get(self, paper_id: int) -> Paper | None:
         papers = self._load("WHERE p.id = ?", (paper_id,))
@@ -589,12 +699,12 @@ class Library:
         """他の端末にある論文を、PDF なしで登録する（PDF は開くときに取得する）。"""
         now = time.time()
         with self._tx() as db:
-            cur = db.execute(
-                "INSERT INTO papers (sha256, file_name, source_path, page_count, added_at, updated_at, meta_status)"
-                " VALUES (?, ?, '', ?, ?, ?, 'done')",
-                (sha256, file_name, int(page_count), added_at, now),
+            paper_id = self._next_paper_id(db)  # 残っている files/<id>/ の PDF を、この論文のものとして見せない
+            db.execute(
+                "INSERT INTO papers (id, sha256, file_name, source_path, page_count, added_at, updated_at, meta_status)"
+                " VALUES (?, ?, ?, '', ?, ?, ?, 'done')",
+                (paper_id, sha256, file_name, int(page_count), added_at, now),
             )
-            paper_id = int(cur.lastrowid)
         self._emit("added", paper_id, sha256)
         return self._require(paper_id)
 
@@ -815,22 +925,199 @@ class Library:
 
 
 
-def restore_backup(backup: Path, root: Path | None = None) -> None:
+def migration_backup_dir(root: Path | None = None) -> Path:
+    """移行の前のバックアップの場所（ライブラリのフォルダの隣の library-backups/before-migration/）。"""
+    root = Path(root) if root else paths.library_dir()
+    return root.parent / "library-backups" / MIGRATION_BACKUP_NAME
+
+
+def _restore_readme(root: Path, main: int, state: int) -> str:
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    return (
+        f"Spectra のライブラリを新しい形式に更新する前のバックアップです（{stamp}、"
+        f"library.sqlite3 の版 {main}、state.sqlite3 の版 {state}）。\n"
+        "論文の PDF は入っていません（PDF は更新で変わりません）。\n\n"
+        "更新の後にライブラリが開けなくなったときの戻し方:\n"
+        "1. Spectra を終了する。\n"
+        f"2. ライブラリのフォルダ（{root}）から、library.sqlite3・state.sqlite3・sync.sqlite3 と、"
+        "それぞれの名前の後に -wal・-shm が付いたファイルを、別の場所へ移す。\n"
+        "3. このフォルダの library.sqlite3 と state.sqlite3 を、ライブラリのフォルダにコピーする。\n"
+        "4. 更新の前に使っていた版の Spectra で開く（新しい版で開くと、もう一度更新が走ります）。\n"
+        "同期を使っている場合、同期は最初からやり直しになります（ほかのパソコンのデータは消えません）。\n"
+    )
+
+
+def restore_backup(backup: Path, root: Path | None = None) -> Path | None:
     """backup_to で作ったバックアップを、ライブラリの DB に書き戻す。Library を閉じてから呼ぶこと。
 
-    同期の記録（sync.sqlite3）も消すので、同期は初回の状態に戻る（同期を続けるかは利用者が選び直す）。
+    同期の記録（sync.sqlite3）も外すので、同期は初回の状態に戻る（同期を続けるかは利用者が選び直す）。
     PDF は戻さない（バックアップの後に消えた論文は、手元にファイルがない状態になる）。
+
+    今の DB を消してから写すと、写す途中で失敗したときに、今の DB も戻す DB も失う。そこで:
+    1. バックアップを、ライブラリのフォルダの中の作業用のフォルダに写し、両方の DB が壊れていないこと・この版で
+       開けることを確かめる（だめなら、何も変えずに止まる）。
+    2. 今の DB 一式を退避用のフォルダに移し（先に、移すものの名前を印に書く）、写した DB を入れる。途中で失敗したら、
+       退避した DB を戻す。強制終了などで途中で止まったら、次に開くときに戻す（_recover_interrupted_restore）。
+    3. 入れ替えが済んだら、退避した DB 一式を library-backups/before-restore-<日時>/ に残し、その場所を返す。
     """
     backup = Path(backup)
     root = Path(root) if root else paths.library_dir()
     for name in (DB_NAME, STATE_DB_NAME):
         if not (backup / name).is_file():
             raise LibraryError("バックアップが見つかりません。", hint=str(backup))
-    for name in (DB_NAME, STATE_DB_NAME, "sync.sqlite3"):
-        for suffix in ("", "-wal", "-shm"):
-            (root / f"{name}{suffix}").unlink(missing_ok=True)
-    for name in (DB_NAME, STATE_DB_NAME):
-        shutil.copy2(backup / name, root / name)
+    private_dir(root)
+    staging = Path(tempfile.mkdtemp(dir=root, prefix=".restore-"))
+    try:
+        for name in (DB_NAME, STATE_DB_NAME):
+            shutil.copyfile(backup / name, staging / name)
+            tighten(staging / name, FILE_MODE)
+        _check_restorable(staging)
+    except (OSError, sqlite3.Error) as e:
+        shutil.rmtree(staging, ignore_errors=True)
+        log.exception("could not prepare the backup to restore")
+        raise LibraryError(
+            "バックアップを読めませんでした。ライブラリは変更していません。",
+            hint=f"{root} に書き込めるか、空き容量があるかを確かめてください。",
+        ) from e
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    try:
+        aside = _swap_in(root, staging)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return _keep_before_restore(root, aside)
+
+
+def _check_restorable(folder: Path) -> None:
+    """folder の 2 つの DB が壊れておらず、この版で開ける（新しい版のものでない）ことを確かめる。"""
+    for name, known in ((DB_NAME, len(MIGRATIONS)), (STATE_DB_NAME, len(STATE_MIGRATIONS))):
+        db = sqlite3.connect(str(folder / name))
+        try:
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise LibraryError("バックアップが壊れています。ライブラリは変更していません。", hint=str(folder))
+            version = int(db.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            db.close()  # 最後の接続を閉じると -wal・-shm も片付く
+        if version > known:
+            raise LibraryError(
+                "このバックアップは、新しいバージョンの Spectra で作られています。ライブラリは変更していません。",
+                hint="Spectra を最新版に更新してから、もう一度お試しください。",
+            )
+
+
+def _swap_in(root: Path, staging: Path) -> Path:
+    """今の DB 一式を退避用のフォルダに移し、staging の 2 つの DB を入れる。退避用のフォルダを返す。途中で失敗したら戻す。"""
+    aside = Path(tempfile.mkdtemp(dir=root, prefix=".before-restore-"))
+    present = [n for n in DB_FILES if (root / n).exists()]
+    try:
+        # 何かを移す前に、印をディスクまで書き終える（電源が落ちても「移した後なのに印が空」にならない）
+        write_atomic(aside / RESTORE_MARKER, json.dumps({"moved": present}).encode("utf-8"), durable=True)
+        for name in present:
+            os.replace(root / name, aside / name)
+        for name in (DB_NAME, STATE_DB_NAME):
+            os.replace(staging / name, root / name)
+    except OSError as e:
+        log.exception("could not swap in the restored library")
+        try:
+            _roll_back_restore(root, aside)
+        except (OSError, ValueError):
+            log.exception("could not put the library back; it is kept in %s", aside)
+            raise LibraryError(
+                "ライブラリを戻す途中で失敗し、元に戻せませんでした。",
+                hint=f"元のデータベースは {aside} に残っています。Spectra を起動し直すと、もう一度戻します。",
+            ) from e
+        raise LibraryError(
+            "ライブラリを戻せませんでした。今のライブラリはそのままです。",
+            hint=f"{root} に書き込めるか、空き容量があるかを確かめてください。",
+        ) from e
+    (aside / RESTORE_MARKER).unlink()
+    return aside
+
+
+def _roll_back_restore(root: Path, aside: Path) -> None:
+    """途中で止まった入れ替えを戻す。退避した DB を元の場所に戻し、復元で入れたもの（退避していない名前）は消す。
+
+    印を読めなければ（印を書いている途中で止まった＝まだ何も移していない）、退避した分だけを戻し、何も消さない。
+    """
+    try:
+        moved = json.loads((aside / RESTORE_MARKER).read_text(encoding="utf-8"))["moved"]
+        moved = {n for n in moved if n in DB_FILES}
+    except (OSError, ValueError, KeyError, TypeError):
+        moved = None
+    for name in DB_FILES:
+        if (aside / name).exists():
+            os.replace(aside / name, root / name)
+        elif moved is not None and name not in moved:
+            (root / name).unlink(missing_ok=True)  # 復元で入れた DB（今のライブラリには無かった名前）
+    (aside / RESTORE_MARKER).unlink(missing_ok=True)
+    shutil.rmtree(aside)
+
+
+def _keep_before_restore(root: Path, aside: Path) -> Path | None:
+    """入れ替えが済んで退避した DB 一式を、library-backups/before-restore-<日時>/ に移して残す（戻した前の状態）。"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backups = private_dir(root.parent / "library-backups")
+    dest = backups / f"before-restore-{stamp}"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = backups / f"before-restore-{stamp}-{n}"
+    try:
+        os.replace(aside, dest)
+    except OSError:
+        log.warning("could not move %s to %s; it stays in the library folder", aside, dest, exc_info=True)
+        return None
+    tighten_tree(dest)
+    return dest
+
+
+def _recover_interrupted_restore(root: Path) -> None:
+    """前回の復元が途中で止まっていたら、起動のときに片付ける（Library が DB を開く前に呼ぶ）。
+
+    - 写しを確かめていた作業用のフォルダ（.restore-*）: 今の DB は触っていないので、消す。
+    - 退避用のフォルダ（.before-restore-*）に印があれば、入れ替えの途中で止まった。退避した DB を戻す。
+      印が無く DB があれば、入れ替えは済んでいた。library-backups/ に移す。印も DB も無ければ（印を書く前に
+      止まった）、空のフォルダなので消す。
+    """
+    try:
+        leftovers = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return
+    for folder in leftovers:
+        if folder.name.startswith(".restore-"):
+            shutil.rmtree(folder, ignore_errors=True)
+        elif folder.name.startswith(".before-restore-"):
+            if (folder / RESTORE_MARKER).exists():
+                log.warning("restoring the library was interrupted; putting the previous database back")
+                try:
+                    _roll_back_restore(root, folder)
+                except OSError as e:
+                    raise LibraryError(
+                        "前回、ライブラリを戻す途中で止まっていて、元のデータベースを戻せませんでした。",
+                        hint=f"元のデータベースは {folder} に残っています。",
+                    ) from e
+            elif any((folder / n).exists() for n in DB_FILES):
+                _keep_before_restore(root, folder)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)  # 何も移す前に止まった（空）。残す意味がない
+
+
+def _recover_migration_backup(root: Path) -> None:
+    """移行の前のバックアップの入れ替えの途中（正規の名前を .old に移した後）で止まっていたら、.old を正規の名前に戻す。
+
+    .tmp（作りかけの写し）は、揃っているか確かめられないので、戻さない（次にバックアップを取るときに消す）。
+    """
+    folder = migration_backup_dir(root)
+    old = folder.with_name(folder.name + ".old")
+    if folder.exists() or not old.is_dir() or old.is_symlink():
+        return
+    try:
+        old.rename(folder)
+        log.warning("recovered the backup before migration from an interrupted replacement")
+    except OSError:
+        log.warning("could not recover %s", old, exc_info=True)
+
 
 def _annotation(r: sqlite3.Row) -> Annotation:
     return Annotation(
@@ -860,10 +1147,9 @@ def _write_annotation(db: sqlite3.Connection, a: Annotation) -> None:
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
+    """PDF を書く（一意の名前の一時ファイルに書いてから置き換える。前回の残りやリンクを書き換えない）。"""
+    private_dir(path.parent)
+    write_atomic(path, data)
 
 
 def _json(raw: str | None, default):

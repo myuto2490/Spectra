@@ -7,14 +7,29 @@ API の文字数を二重に消費しないようにする。
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import threading
 import time
 from pathlib import Path
 
+from ..config.private import private_sqlite
+
+log = logging.getLogger(__name__)
+
+# 訳文の前後の処理（数式・等幅の保護のプレースホルダー、分割など）の版。古い訳文がそのままでは使えなくなる変更をしたら上げる。
+# 版は名前空間の末尾に足す。版 1 のときは何も足さない（以前からのキーのまま当たる）。古い版の訳文は消さずに残る（使われないだけ）。
+CACHE_VERSION = 1
+# DB の表の形の版（PRAGMA user_version）。表の形を変えるときだけ上げる。この数より新しい DB は、読みも書きもしない
+SCHEMA_VERSION = 1
+
+
+def versioned_namespace(namespace: str) -> str:
+    return namespace if CACHE_VERSION == 1 else f"{namespace}|c{CACHE_VERSION}"
+
 
 def cache_key(namespace: str, text: str) -> str:
-    return hashlib.sha256(f"{namespace}\0{text}".encode()).hexdigest()
+    return hashlib.sha256(f"{versioned_namespace(namespace)}\0{text}".encode()).hexdigest()
 
 
 class TranslationCache:
@@ -22,15 +37,22 @@ class TranslationCache:
         """path が None ならメモリ上に作る（テスト・キャッシュ無効時）。"""
         self.path = Path(path) if path else None
         if self.path:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            private_sqlite(self.path)  # 訳文（論文の中身）を含むので、持ち主だけが読めるように作る
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(self.path) if self.path else ":memory:", check_same_thread=False)
+        if int(self._db.execute("PRAGMA user_version").fetchone()[0]) > SCHEMA_VERSION:
+            # 新しい版の Spectra が作ったキャッシュ。壊さないよう触らず、この起動の間はメモリ上のキャッシュを使う
+            log.warning("translation cache was made by a newer Spectra; using a temporary cache")
+            self._db.close()
+            self._db = sqlite3.connect(":memory:", check_same_thread=False)
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS translations ("
                 " key TEXT PRIMARY KEY, translated TEXT NOT NULL, created INTEGER NOT NULL)"
             )
+            if int(self._db.execute("PRAGMA user_version").fetchone()[0]) == 0:
+                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self._db.commit()
 
     def get_many(self, keys: list[str]) -> dict[str, str]:

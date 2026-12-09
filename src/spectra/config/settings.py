@@ -13,16 +13,17 @@ from pathlib import Path
 
 from ..core.options import AnalysisOptions, Formality, OutputMode, RenderOptions, TranslateOptions
 from . import paths
+from .private import private_dir
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6  # 2: 既定モデルを 3.8 Flash から 3.5 Flash-Lite に変更 / 3: 書誌情報の照会を既定でオンに変更 / 4: 同期の設定を追加 / 5: 端末名 / 6: 複数の API キー・更新の確認・右のパネル・読書の位置
+SCHEMA_VERSION = 7  # 2: 既定モデルを 3.8 Flash から 3.5 Flash-Lite に変更 / 3: 書誌情報の照会を既定でオンに変更 / 4: 同期の設定を追加 / 5: 端末名 / 6: 複数の API キー・更新の確認・右のパネル・読書の位置 / 7: 更新の確認を既定でオン（初回の問い合わせをやめる）
 
 KEY_PROVIDERS = ("gemini",)
 MAX_KEYS = 20
 MAX_KEY_LABEL = 40
 _KEY_ID = re.compile(r"^(default|[0-9a-f]{32})$")
-UPDATE_CHECK = ("ask", "on", "off")
+UPDATE_CHECK = ("on", "off")
 SIDE_PANEL_TABS = ("details", "translation", "note", "annotations")
 FIT_MODES = ("none", "width", "page")
 MAX_READING_STATES = 200
@@ -53,9 +54,12 @@ class Settings:
     sync_enabled: bool = False  # クラウド同期（同期フォルダ方式）。既定はオフ
     sync_folder: str = ""  # 同期フォルダ（この中に「Spectra Sync」を作る）
     device_name: str = ""  # 同期でほかのパソコンに表示するこの端末の名前（空なら「Mac（1a2b）」の形の既定）
-    update_check: str = "ask"  # 新しいバージョンを GitHub に確認するか（ask: まだ尋ねていない / on / off）
+    update_check: str = "on"  # 起動時に新しいバージョンを GitHub に確認するか（on / off）
     update_last_checked: float = 0.0  # 最後に確認した時刻（秒）
     update_skipped_version: str = ""  # 「この版を通知しない」を選んだ版
+    # 最後の確認で見つけた新しい版（版・リリースのページ）。24 時間以内に起動し直しても、通信せずに帯を出すため
+    update_found_version: str = ""
+    update_found_url: str = ""
     side_panel_tab: str = "details"  # 右のパネルで選んでいたタブ（details / translation / note / annotations）
     # 論文ごとの読書の位置（sha256 → {"zoom": 倍率, "fit": none/width/page, "page": 0 始まり, "ratio": 0〜1}）。新しい順に 200 件まで
     reading_state: dict = field(default_factory=dict)
@@ -73,14 +77,21 @@ class Settings:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return cls()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # 深すぎる入れ子の JSON も、読めないファイルとして扱う
             log.warning("settings file is unreadable, using defaults: %s", path, exc_info=True)
             return cls()
         return cls.from_dict(raw if isinstance(raw, dict) else {})
 
     @classmethod
     def from_dict(cls, raw: dict) -> Settings:
-        """未知のキーは無視し、型や値が不正な項目は既定値に戻す。"""
+        """未知のキーは使わず、型や値が不正な項目は既定値に戻す。
+
+        前方互換（docs/COMPATIBILITY.md の R1）: 新しい版のアプリが書いた設定を、この版で開いて保存しても壊さない。
+        - 知らないキーは、読んだ値をそのまま覚えておき、保存で書き戻す。
+        - ファイルの schema がこの版より新しければ、この版が既定値に直した値（新しい選択肢・型の変わった値）も覚えておき、
+          利用者がその項目を変えなければ、保存で元の値を書き戻す。schema が同じか古いファイルの不正な値は、これまでどおり直す。
+        - schema は下げない（新しい版に戻したときに、済んだ移行がもう一度走らないように）。
+        """
         default = cls()
         values = {}
         for f in fields(cls):
@@ -99,6 +110,12 @@ class Settings:
             values.pop("metadata_lookup", None)
         s = cls(**values)
         s._sanitize()
+        names = {f.name for f in fields(cls)}
+        s._unknown = {k: v for k, v in raw.items() if k not in names}
+        s._kept = {}
+        if s.schema > SCHEMA_VERSION:
+            current = asdict(s)
+            s._kept = {k: (raw[k], current[k]) for k in names if k in raw and not _same(raw[k], current[k])}
         return s
 
     def _sanitize(self) -> None:
@@ -123,15 +140,20 @@ class Settings:
         if self.appearance not in ("auto", "light", "dark"):
             self.appearance = "auto"
         self.api_keys = _clean_keys(self.api_keys)
+        # 以前は初回に尋ねていた（"ask" は未回答）。未回答・不正な値は既定（オン）にし、自分で選んだ「オフ」はそのまま残す
         if self.update_check not in UPDATE_CHECK:
-            self.update_check = "ask"
+            self.update_check = "on"
         if not math.isfinite(self.update_last_checked) or self.update_last_checked < 0:
             self.update_last_checked = 0.0
         self.update_skipped_version = self.update_skipped_version.strip()[:50]
+        from ..update import is_release_url, parse_version
+
+        if parse_version(self.update_found_version) is None or not is_release_url(self.update_found_url):
+            self.update_found_version = self.update_found_url = ""
         if self.side_panel_tab not in SIDE_PANEL_TABS:
             self.side_panel_tab = "details"
         self.reading_state = _clean_reading_state(self.reading_state)
-        self.schema = SCHEMA_VERSION
+        self.schema = max(self.schema, SCHEMA_VERSION)  # 新しい版の schema は下げない
 
     # -- API キーの目録・読書の位置 ----------------------------------------------------
 
@@ -148,8 +170,8 @@ class Settings:
     def save(self, path: Path | None = None) -> None:
         """一時ファイルに書いてから置き換える（書き込み中の異常終了で壊れないように）。"""
         path = path or paths.settings_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = json.dumps(asdict(self), ensure_ascii=False, indent=2)
+        private_dir(path.parent)  # 設定のフォルダ（端末の情報なども置く）は持ち主だけが開けるように。ファイルは mkstemp で 600
+        data = json.dumps(self._to_file(), ensure_ascii=False, indent=2)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".json")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -158,6 +180,14 @@ class Settings:
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+    def _to_file(self) -> dict:
+        """保存する中身。新しい版のアプリが書いた、知らないキーと、この版で直した値を書き戻す（from_dict を参照）。"""
+        data = asdict(self)
+        for name, (raw, loaded) in getattr(self, "_kept", {}).items():
+            if _same(data[name], loaded):  # 利用者が変えていない
+                data[name] = raw
+        return {**getattr(self, "_unknown", {}), **data}
 
     # -- コアの設定値へ変換 ------------------------------------------------------
 
@@ -183,6 +213,11 @@ class Settings:
             font_is_serif=font.serif,
             output_mode=OutputMode(self.output_mode),
         )
+
+
+def _same(a, b) -> bool:
+    """JSON として同じ値か。Python の == と違い、1 と True、1 と 1.0 を区別する（型の変わった値を見落とさない）。"""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def _clean_keys(raw) -> list[dict]:

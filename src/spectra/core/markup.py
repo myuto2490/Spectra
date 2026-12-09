@@ -11,14 +11,19 @@ from __future__ import annotations
 
 import html
 import re
+from collections import Counter
 from dataclasses import dataclass
 
-_TAG = re.compile(r"""<x\s+id\s*=\s*["']?(\d+)["']?\s*/?>(?:\s*</x>)?""", re.IGNORECASE)
+# 引用符は、翻訳エンジンが崩して返すことのあるバッククォートと全角・曲がった引用符も受け付ける（<x id="8`/>）
+_QUOTE = "\"'`“”‘’＂"
+_TAG = re.compile(rf"""<x\s+id\s*=\s*[{_QUOTE}]?(\d+)[{_QUOTE}]?\s*/?>(?:\s*</x>)?""", re.IGNORECASE)
 _BOLD = re.compile(r"<(/?)b\s*>", re.IGNORECASE)
 _MARK = re.compile(_TAG.pattern + r"|" + _BOLD.pattern, re.IGNORECASE)
 BOLD_OPEN, BOLD_CLOSE = "<b>", "</b>"
 _STRAY_CLOSE = re.compile(r"</x\s*>", re.IGNORECASE)
 _ANY_TAG = re.compile(r"</?[a-zA-Z][^<>]*>")
+# 読めなかった保護要素のタグの残骸（エスケープされたものも含む）。本文として描かない
+_TAG_DEBRIS = re.compile(r"(?:<|&lt;)\s*x\s+id\b[^<>]{0,24}?(?:>|&gt;)", re.IGNORECASE)
 
 
 def escape(text: str) -> str:
@@ -27,6 +32,16 @@ def escape(text: str) -> str:
 
 def placeholder(run_id: int) -> str:
     return f'<x id="{run_id}"/>'
+
+
+def placeholders_match(source: str, translated: str) -> bool:
+    """訳文が、原文の保護要素（数式など）をすべて 1 回ずつ使い、原文に無い id を使っていないか。
+
+    翻訳エンジンが要素を落とす・別の要素を 2 回使う（"<x id="15"/>" の代わりに "<x id="10"/>"）と、parse は
+    落ちた要素を段落の末尾に補い、2 回目の要素を捨てるので、数式が文の違う位置に置かれる。
+    要素は parse と同じ形（'<x id="1" />'、"<x id='1'/>"、'<x id=1/>'、'<x id="1"></x>'、大文字）で数える。
+    """
+    return Counter(int(i) for i in _TAG.findall(source)) == Counter(int(i) for i in _TAG.findall(translated))
 
 
 @dataclass(frozen=True)
@@ -72,11 +87,11 @@ def _append_text(tokens: list[Token], raw: str, bold: bool = False) -> None:
         return
     raw = _STRAY_CLOSE.sub("", raw)
     raw = _ANY_TAG.sub("", raw)
-    text = html.unescape(raw)
+    text = _TAG_DEBRIS.sub("", html.unescape(raw))
     if text:
         tokens.append(Token(text=text, bold=bold))
 
 
 def to_plain(markup: str) -> str:
     """プレースホルダを除いた素の文字列（文字数見積もりやログ用）。"""
-    return html.unescape(_ANY_TAG.sub("", markup))
+    return _TAG_DEBRIS.sub("", html.unescape(_ANY_TAG.sub("", markup)))

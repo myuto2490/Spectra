@@ -7,6 +7,7 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, replace
 
+from .extract import starts_with_bullet
 from .fonts import (
     base_name,
     decode_symbol_font,
@@ -48,6 +49,7 @@ class _Piece:
     protected: bool
     baseline: float
     exact: bool = True  # span の bbox がこの text の範囲と一致するか（部分文字列なら False）
+    cite: bool = False  # 複数のスパンにまたがる引用番号（" [" "36" "]."）の一部。数式に取り込まない
 
 
 # ---- 書式の推定 ------------------------------------------------------------
@@ -119,9 +121,10 @@ def _detect_align(block: TextBlock, kind: BlockKind, page_width: float, size: fl
         # タイトルは両端揃えにしない。原文でページの中央に置かれていれば、幅や行数によらず中央揃え
         return Align.CENTER if abs(center - page_width / 2) < page_width * 0.03 else Align.LEFT
     if len(lines) == 1:
-        # ページ中央に置かれ、左余白より内側から始まる 1 行は中央揃え（タイトル・見出し・短いキャプション）
+        # ページ中央に置かれ、左余白より内側から始まる 1 行は中央揃え（タイトル・見出し・短いキャプション）。
+        # 本文の、太字のラベルで始まる 1 行（表の行 "JFT 1: …"）は、中央にあっても左揃え（行頭を揃える）
         centered = abs(center - page_width / 2) < page_width * 0.03 and x0 > page_width * 0.12
-        if centered:
+        if centered and not (kind == BlockKind.BODY and bold_label_left(lines[0]) is not None):
             return Align.CENTER
         return Align.LEFT
     centers = [(ln.bbox[0] + ln.bbox[2]) / 2 for ln in lines]
@@ -132,6 +135,20 @@ def _detect_align(block: TextBlock, kind: BlockKind, page_width: float, size: fl
     if len(rights) >= 1 and max(rights) - min(rights) < size * 0.8:
         return Align.JUSTIFY
     return Align.LEFT
+
+
+def bold_label_left(line: Line) -> float | None:
+    """行が太字の短いラベル（":" で終わる。"JFT 1:" など）で始まり、続きが太字でなければ、ラベルの左端。"""
+    spans = [s for s in line.spans if s.text.strip()]
+    label = []
+    for s in spans:
+        if not s.is_bold:
+            break
+        label.append(s)
+    text = "".join(s.text for s in label).strip()
+    if not label or len(label) == len(spans) or not text.endswith(":") or len(text) > 25:
+        return None
+    return label[0].bbox[0]
 
 
 # ---- 保護対象の検出 ---------------------------------------------------------
@@ -170,12 +187,13 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         if pos < len(span.text):
             pieces.append(_Piece(span, span.text[pos:], False, baseline, exact=whole))
 
+    _mark_citations(pieces)
     # 数式に隣接する記号・数字だけのスパン（CMR10 の "= 6" など）を数式に取り込む
     changed = True
     while changed:
         changed = False
         for i, p in enumerate(pieces):
-            if p.protected or not _OPERATOR_ONLY.match(p.text) or not p.text.strip():
+            if p.protected or p.cite or not _OPERATOR_ONLY.match(p.text) or not p.text.strip():
                 continue
             # 数式の直後の句読点（". Black…" の "."）は文の区切りなので数式に含めない
             following = pieces[i + 1].text if i + 1 < len(pieces) else ""
@@ -187,6 +205,8 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
             if (left and right) or ((left or right) and (cm_font or len(p.text.strip()) <= 1)):
                 p.protected = True
                 changed = True
+
+    _protect_scripts(pieces)
 
     # 下付きの添字が直に付いた斜体の名前（noise_ν、sky_trans_ν など）は変数名なので数式に含める
     for i, p in enumerate(pieces):
@@ -200,7 +220,233 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         while j >= 0 and not pieces[j].protected and _italic_word(pieces[j]):
             pieces[j].protected = True
             j -= 1
+    return _release_open_brackets(_extend_formulas(pieces))
+
+
+def _protect_scripts(pieces: list[_Piece]) -> None:
+    """隣の数式の字より小さく、ベースラインが上下にずれた要素（式の添字の英単語）を保護する。
+
+    式の行（"dG² normally aligned = dS₁ ..."）では、添字の英単語の字数が多いと段落の字の大きさが添字の大きさに
+    なり、本文の字の大きさとの比較では添字と分からない。隣（空白を飛ばした次の要素）が数式で、それより
+    0.8 倍未満に小さく、その字の大きさの 0.15 倍を超えて上下にずれているものだけを添字とみなす。
+    """
+    for i, p in enumerate(pieces):
+        if p.protected or not p.text.strip():
+            continue
+        for step in (-1, 1):
+            other, _ = _neighbor(pieces, i, step)
+            if other is None or not other.protected or _CITATION.fullmatch(other.text.strip()):
+                continue
+            ref = other.span
+            if p.span.size < ref.size * 0.8 and abs(p.span.origin[1] - ref.origin[1]) > ref.size * 0.15:
+                p.protected = True
+                break
+
+
+# 式の中で、隣の項とつながる記号（関係・演算・矢印）
+_JOINING = set("=<>≤≥≠≈∼~≃≅≡∝→←↔⇒⇐⇔↦+−-×·÷/±∓")
+_NUMBER = r"[−-]?\d+(?:\.\d+)?"
+_HEAD_NUMBER = re.compile(rf"^(\s*{_NUMBER})(?![A-Za-z0-9]|\.\d)")
+_TAIL_NUMBER = re.compile(rf"(?:^|(?<=[\s(]))({_NUMBER}\s*)$")
+# 式の中の関数名（"−1/ ln g" の "ln"）。英単語と紛れない、数式でしか使わない名前だけ
+_FUNCTIONS = frozenset(
+    {"ln", "log", "exp", "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh"}
+    | {"arcsin", "arccos", "arctan", "det", "tr", "arg", "sgn", "dist", "diam"}
+)
+_FUNCTION_TAIL = re.compile(r"(?:^|[^A-Za-z])(?:" + "|".join(sorted(_FUNCTIONS)) + r")$")
+
+
+def _neighbor(pieces: list[_Piece], i: int, step: int) -> tuple[_Piece | None, bool]:
+    """i から step の向きで、空白だけでない最初の要素と、間に空白があったか。"""
+    j = i + step
+    spaced = False
+    while 0 <= j < len(pieces) and not pieces[j].text.strip():
+        spaced = True
+        j += step
+    if not 0 <= j < len(pieces):
+        return None, spaced
+    return pieces[j], spaced
+
+
+def _joins(formula: _Piece, piece: _Piece, spaced: bool, side: str) -> bool:
+    """保護した式 formula が、隣の要素 piece の側（side: "right" なら piece は式の右）で項を求めているか。
+
+    式の端が関係・演算の記号（"ωl →" の "→"）か関数名（"−1/ ln" の "ln"）なら、空白をはさんでも次の項につながる。
+    空白をはさまずに直に接する要素（"−0." と "75"、"n" と "λ/2π"）は、同じ式の続き。
+    """
+    if not formula.protected or _CITATION.fullmatch(formula.text.strip()):
+        return False
+    text = formula.text.strip()
+    edge = text[-1:] if side == "right" else text[:1]
+    if edge in _JOINING or (side == "right" and _FUNCTION_TAIL.search(text)):
+        return True
+    # 空白をはさまずに直に接する要素（"n" と "λ/2π"、"−0." と "75"）は、同じ式の続き
+    return not spaced
+
+
+def _split_piece(p: _Piece, start: int, end: int) -> list[_Piece]:
+    """p の text[start:end] を保護した要素にし、前後を通常の要素に分ける（どれも部分文字列なので exact=False）。"""
+    parts = [(p.text[:start], False), (p.text[start:end], True), (p.text[end:], False)]
+    return [_Piece(p.span, t, prot, p.baseline, exact=False, cite=p.cite) for t, prot in parts if t]
+
+
+def _mark_citations(pieces: list[_Piece]) -> None:
+    """行の中で、複数の要素にまたがる引用番号（" [" "36" "]." と分かれたスパン）に当たる通常の要素に印を付ける。
+
+    引用番号は数式の項ではない。数式に続く "[" や番号を数式に取り込むと、訳文で "]" だけが数式の外に残り、
+    括弧が崩れる（"α = 0.6 [38" と "]."）。
+    """
+    pos = 0
+    ranges = []
+    for p in pieces:
+        ranges.append((pos, pos + len(p.text)))
+        pos += len(p.text)
+    text = "".join(p.text for p in pieces)
+    for m in _CITATION.finditer(text):
+        inside = [p for p, (a, b) in zip(pieces, ranges) if a < m.end() and b > m.start()]
+        # 中に数式の要素がある "[0, 1]"（区間・ベクトル）は引用番号ではない
+        if any(p.protected for p in inside):
+            continue
+        for p in inside:
+            p.cite = True
+
+
+def _extend_formulas(pieces: list[_Piece]) -> list[_Piece]:
+    """保護した式に、つながる項（数・斜体の 1 文字の変数）を取り込み、式が数の途中や項の手前で切れないようにする。
+
+    "g = −0.75" が "=−0." と "75" に、"ωl → 0 as l → ∞" が "ωl →" と "→∞" に分かれると、訳文で項が式から離れ、
+    語順が崩れる。取り込むのは、式につながる数・斜体の 1 文字の変数・関数名（"ln" "dist"）と、式の中で開いた
+    括弧を閉じる ")" だけ（英単語は取り込まない）。
+    """
+    changed = True
+    while changed:
+        changed = False
+        for i, p in enumerate(pieces):
+            if p.protected or p.cite or not p.text.strip():
+                continue
+            left, left_spaced = _neighbor(pieces, i, -1)
+            right, right_spaced = _neighbor(pieces, i, 1)
+            from_left = left is not None and _joins(left, p, left_spaced, "right")
+            from_right = right is not None and _joins(right, p, right_spaced, "left")
+            if _short_variable(p) and right is not None and not right_spaced and _script_of(right, p):
+                p.protected = True  # 添字の付いた変数（"dG²" "dS₁"）
+                changed = True
+                break
+            if not (from_left or from_right):
+                continue
+            if (
+                (_italic_word(p) and len(p.text.strip()) == 1)
+                or (p.exact and p.text.strip().lstrip("(") in _FUNCTIONS)
+                or (_italic_word(p) and len(p.text.strip()) == 2 and _after_operator(left, from_left))
+                or (from_left and _small_index(p, left))
+            ):
+                p.protected = True
+                changed = True
+                break
+            if from_left and p.text.strip() == "," and _closes_after(pieces, i) and _unclosed(_formula_before(pieces, i)):
+                p.protected = True  # "(θ, φ)" の "," は式の中の区切り
+                changed = True
+                break
+            if from_left and p.text.lstrip().startswith(")") and _unclosed(_formula_before(pieces, i)):
+                start = len(p.text) - len(p.text.lstrip())
+                if p.text.strip() == ")":
+                    p.protected = True
+                else:
+                    pieces[i : i + 1] = _split_piece(p, 0, start + 1)
+                changed = True
+                break
+            head = _HEAD_NUMBER.match(p.text) if from_left else None
+            tail = _TAIL_NUMBER.search(p.text) if from_right else None
+            whole_head = head is not None and head.end() == len(p.text.rstrip())
+            whole_tail = tail is not None and tail.start(1) == len(p.text) - len(p.text.lstrip())
+            if whole_head or whole_tail:
+                p.protected = True  # 要素全体が数
+            elif head:
+                pieces[i : i + 1] = _split_piece(p, 0, head.end())
+            elif tail:
+                pieces[i : i + 1] = _split_piece(p, tail.start(1), len(p.text))
+            else:
+                continue
+            changed = True
+            break
     return pieces
+
+
+def _release_open_brackets(pieces: list[_Piece]) -> list[_Piece]:
+    """式に取り込んだ開き括弧だけの要素（"K [= G in this case]" の "["）を、閉じ括弧が式の外にあるなら本文に戻す。
+
+    "[" と "=" が 1 つの式になり "]" が本文に残ると、訳文で括弧の対応が崩れる（"]" が消える・離れる）。
+    閉じ括弧が同じ行の本文にあるときだけ戻す（"(θ, φ)" のように式の中で閉じる括弧はそのまま）。
+    """
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    for i, p in enumerate(pieces):
+        t = p.text.strip()
+        if not (p.protected and t in pairs) or is_math_font(p.span.font):
+            continue
+        close = pairs[t]
+        depth, j = 1, i + 1
+        # 同じ式（保護した要素と間の空白）の中で閉じるか
+        while j < len(pieces) and depth > 0 and (pieces[j].protected or not pieces[j].text.strip()):
+            depth += pieces[j].text.count(t) - pieces[j].text.count(close)
+            j += 1
+        if depth > 0 and any(close in q.text for q in pieces[j:] if not q.protected):
+            p.protected = False
+    return pieces
+
+
+def _formula_before(pieces: list[_Piece], i: int) -> str:
+    """i の直前に続く、保護した要素（と間の空白）をつないだ文字列。"""
+    j = i
+    while j > 0 and (pieces[j - 1].protected or not pieces[j - 1].text.strip()):
+        j -= 1
+    return "".join(p.text for p in pieces[j:i])
+
+
+def _short_variable(p: _Piece) -> bool:
+    """斜体の 1〜2 文字の名前（"dS" "dG"）。"""
+    return _italic_word(p) and len(p.text.strip()) <= 2
+
+
+def _script_of(script: _Piece, name: _Piece) -> bool:
+    """script が name の添字（name の字より小さく、保護した要素か、小さな数）か。"""
+    if script.span.size >= name.span.size * 0.8:
+        return False
+    return script.protected or re.fullmatch(r"\s*\d{1,2}\s*", script.text) is not None
+
+
+def _after_operator(left: _Piece | None, from_left: bool) -> bool:
+    """左の式が関係・演算の記号で終わるか（"= dS" の "dS" のような 2 文字の変数を式に取り込むため）。"""
+    return from_left and left is not None and left.text.strip()[-1:] in _JOINING
+
+
+def _small_index(p: _Piece, left: _Piece | None) -> bool:
+    """式の直後の、式の字より小さい数（"dS₁" の "1"。ベースラインが同じ位置に組まれた添字）か。"""
+    return (
+        left is not None
+        and re.fullmatch(r"\s*\d{1,2}\s*", p.text) is not None
+        and p.span.size < left.span.size * 0.8
+    )
+
+
+def _closes_after(pieces: list[_Piece], i: int) -> bool:
+    """i の後に、保護した要素と "," と空白だけをはさんで、")" で始まる要素が続くか（"(θ, φ)" の "," のため）。"""
+    seen = False
+    for p in pieces[i + 1 :]:
+        t = p.text.strip()
+        if p.protected and t:
+            if t.endswith(")") and seen:
+                return True
+            seen = True
+        elif t.startswith(")"):
+            return seen
+        elif t and t != ",":
+            return False
+    return False
+
+
+def _unclosed(text: str) -> bool:
+    """式の中で開いたまま閉じていない括弧があるか（"(< 1" の後の ")" を式に戻すため）。"""
+    return text.count("(") > text.count(")")
 
 
 def _italic_word(p: _Piece) -> bool:
@@ -357,10 +603,24 @@ def _continues(prev: _Unit, nxt: _Unit) -> bool:
     p_rect, n_rect = prev.region.rect, nxt.region.rect
     if prev.region.page == nxt.region.page and n_rect[1] >= p_rect[3] - 1:
         return False
+    # 添字や分数で高くなった行のため、すぐ下の段落と上下が少し重なることがある。同じ段のすぐ下で、前の段落の
+    # 最終行が右端まで届かずに終わっている（段落が終わっている）なら、段の切り替わりではない
+    size = prev.region.style.size
+    width = min(p_rect[2] - p_rect[0], n_rect[2] - n_rect[0])
+    same_column = min(p_rect[2], n_rect[2]) - max(p_rect[0], n_rect[0]) > width * 0.5
+    p_lines, n_lines = prev.decision.block.lines, nxt.decision.block.lines
+    # 前の段落の最終行が右端より手前で終わり、次の段落がその下の行から始まる（同じ行の右に続くのではない）
+    ended = bool(p_lines and n_lines) and p_lines[-1].bbox[2] < p_rect[2] - size * 2
+    ended = ended and n_lines[0].baseline > p_lines[-1].baseline + size * 0.5
+    ended = ended and n_lines[0].bbox[0] < p_lines[-1].bbox[2]
+    if prev.region.page == nxt.region.page and same_column and ended and n_rect[1] >= p_rect[3] - size * 1.5:
+        return False
     if nxt.region.page - prev.region.page > 1:
         return False
     if _SENTENCE_END.search(prev.markup):
         return False
+    if nxt.decision.block.lines and starts_with_bullet(nxt.decision.block.lines[0].text):
+        return False  # 箇条書きの次の項目
     # 記号表の項目（記号で始まる 1 行）どうし。段の最後の項目と次の段の最初の項目は別の項目
     one_line = all(u.region.rect[3] - u.region.rect[1] <= u.region.style.size * 2 for u in (prev, nxt))
     if one_line and prev.markup.startswith("<x") and nxt.markup.startswith("<x"):

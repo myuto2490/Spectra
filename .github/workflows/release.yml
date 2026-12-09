@@ -63,6 +63,20 @@ jobs:
       - name: Build with PyInstaller
         working-directory: packaging
         run: pyinstaller --noconfirm --clean spectra.spec
+      - name: Check bundled license texts
+        # どの OS の配布物にも、ライセンスの全文（LGPL v3・GPL v3 を含む）が入っていることを確かめる
+        # （wheel の dist-info の中身は OS ごとに違い、Windows だけ LGPL の全文が抜けたことがある）
+        shell: python
+        run: |
+          from pathlib import Path
+          found = sorted(Path("packaging/dist").rglob("spectra/licenses/THIRD_PARTY_LICENSES.txt"))
+          assert found, "THIRD_PARTY_LICENSES.txt is not bundled"
+          for path in found:
+              text = path.read_text(encoding="utf-8")
+              for needle in ("GNU LESSER GENERAL PUBLIC LICENSE", "GNU GENERAL PUBLIC LICENSE", "Python Software Foundation", "FreeType Project"):
+                  assert needle in text, (path, needle)
+              assert (path.parent / "LICENSE.txt").is_file(), path
+              print("license texts OK:", path)
 
       # ---- macOS: Developer ID 署名 + 公証（証明書が無ければアドホック署名） ----
       - name: Import signing certificate (macOS)
@@ -101,7 +115,8 @@ jobs:
         if: runner.os == 'Windows' && env.HAS_SIGNPATH == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: Spectra-Windows-unsigned
+          # 名前を Spectra- で始めない（release ジョブは Spectra-* だけを集めるので、未署名の中身が公開物に混ざらない）
+          name: unsigned-Windows-x64
           path: packaging/dist/Spectra
           if-no-files-found: error
       - name: Sign with SignPath (Windows)
@@ -144,6 +159,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 書き込みの権限のトークンを .git/config に残さない（このジョブは push しない。リリースは action が API で作る）
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -151,9 +169,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          # 公開する成果物（Spectra-<OS>）だけを集める。署名に出した未署名の Windows の中身（unsigned-…）は含めない
+          pattern: Spectra-*
           merge-multiple: true
       - name: Checksums
-        run: cd artifacts && sha256sum * > SHA256SUMS.txt
+        # ファイルだけを数える（ディレクトリが混ざっても sha256sum で止まらず、SHA256SUMS.txt 自身も含めない）
+        run: |
+          cd artifacts
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\n' | sort > ../files.txt
+          test -s ../files.txt
+          xargs -d '\n' sha256sum < ../files.txt > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           name: Spectra ${{ github.ref_name }}

@@ -19,6 +19,7 @@ from .extract import (
     find_figure_rects,
     find_table_rects,
     read_drawings,
+    starts_with_bullet,
 )
 from .fonts import (
     base_name,
@@ -655,16 +656,21 @@ def _line_header_key(line) -> str:
     return _header_key("".join(s.text for s in spans))
 
 
-def find_running_headers(blocks_by_page: dict[int, list[TextBlock]]) -> set[tuple[int, int]]:
+def find_running_headers(
+    blocks_by_page: dict[int, list[TextBlock]], context: dict[int, list[TextBlock]] | None = None
+) -> set[tuple[int, int]]:
     """ページの最上部・最下部にある 1 行のうち、同じ文言（数字を除く）が何ページにも繰り返されるもの（柱）。
 
     余白の広い本のページでは、柱がページの上端から離れていて位置だけでは見分けられないため、繰り返しで判定する。
     奇数・偶数ページで柱が違うことが多いので、3 ページ以上かつ全体の 2 割以上に現れれば柱とする。
     柱が下の段落と 1 つのブロックにまとめられていたら、柱の行を別のブロックに分ける（blocks_by_page を書き換える）。
     返り値は柱のブロックの (ページ, ブロック番号)。
+    context は解析しない（訳さない）ページのブロックで、繰り返しの根拠にだけ使う（ページの範囲を指定して訳すときも、
+    文書全体を訳すときと同じに判定する）。返り値・書き換えは blocks_by_page のページだけ。
     """
+    context = context or {}
     found: dict[str, list[tuple[int, TextBlock, int]]] = {}  # 文言 → (ページ, ブロック, 行の位置 0 / -1)
-    for pno, blocks in blocks_by_page.items():
+    for pno, blocks in [*blocks_by_page.items(), *context.items()]:
         flat = [b for b in blocks if b.lines and (b.bbox[2] - b.bbox[0]) > 0]
         if not flat:
             continue
@@ -674,7 +680,7 @@ def find_running_headers(blocks_by_page: dict[int, list[TextBlock]]) -> set[tupl
             key = _line_header_key(b.lines[at])
             if len(key) >= 4:
                 found.setdefault(key, []).append((pno, b, at))
-    need = max(3, len(blocks_by_page) * 0.2)
+    need = max(3, (len(blocks_by_page) + len(context)) * 0.2)
     result: set[tuple[int, int]] = set()
     for locs in found.values():
         if len({pno for pno, _, _ in locs}) < need:
@@ -683,7 +689,7 @@ def find_running_headers(blocks_by_page: dict[int, list[TextBlock]]) -> set[tupl
         sizes = sorted(_line_size(b.lines[at]) for _, b, at in locs)
         usual = sizes[len(sizes) // 2]
         for pno, b, at in locs:
-            if _line_size(b.lines[at]) > usual + 1.0:
+            if pno not in blocks_by_page or _line_size(b.lines[at]) > usual + 1.0:
                 continue
             if len(b.lines) > 1:
                 # 柱は本文から離れて置かれる（0.45 文字分以上）か、ページ番号と題名が左右に大きく離れている。
@@ -1003,7 +1009,8 @@ class DocumentClassifier:
         ):
             return SkipReason.TABLE
 
-        sentence = _short_sentence(b, st)
+        # 箇条書きの項目（"• overconstrained m > n"）は、英単語があれば式ではない
+        sentence = _short_sentence(b, st) or (starts_with_bullet(st.text) and _has_lowercase_prose(st.text))
         if not sentence and st.chars and st.math_chars / st.chars > 0.5:
             return SkipReason.MATH
         if not sentence and _looks_like_equation(b, st):

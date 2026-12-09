@@ -39,7 +39,7 @@ Spectra は、英語の論文や教科書の PDF を **PDF のまま** 日本語
 - **論文向けの翻訳** — 学術論文の文体（である調 / です・ます調）で、専門用語や手法名、定型の見出し（Abstract → 概要 など）を適切に訳します。
 - **3 つの形式で書き出し** — 翻訳のみ / 原文と左右に並べた対訳 / ページごとに交互の対訳。翻訳し直さずに、何度でも別の形式で書き出せます。
 - **無料枠を大切に** — 翻訳した段落はキャッシュされ、同じ論文を訳し直しても無料枠を消費しません。API キーを複数登録すると、1 日の上限に達したときに次のキーへ自動で切り替えます。混雑や上限で止まったときは、別のモデルに自動で切り替えて続きを翻訳します。
-- **新しい版のお知らせ（任意）** — 新しい版が公開されると、アプリの上の帯でお知らせします（自動では入れ替えません）。初回の起動時に、確認してよいかを尋ねます。
+- **新しい版のお知らせ** — 新しい版が公開されると、アプリの上の帯でお知らせします（自動では入れ替えません）。起動時に 1 日 1 回まで確認し、設定でオフにできます。
 
 <p align="center">
   <img src="docs/images/before-after.png" alt="左が原文、右が翻訳後。図・数式・著者名はそのままで、本文と見出しだけが日本語になっている">
@@ -59,10 +59,19 @@ Spectra は、英語の論文や教科書の PDF を **PDF のまま** 日本語
 
 Intel 搭載の Mac では、[ソースから実行](#開発)してください。
 
+### ダウンロードしたファイルを確かめる
+
+各リリースには、ファイルの SHA-256 を並べた `SHA256SUMS.txt` があります。ダウンロードしたファイルと同じフォルダに置いて、次のように確かめられます（ファイルが途中で壊れていないか、リリースのものと同じかが分かります）。
+
+- **macOS**：ターミナルで `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` を実行し、ファイル名のあとに `OK` と出れば一致しています
+- **Linux**：`sha256sum -c SHA256SUMS.txt --ignore-missing`（または macOS と同じ `shasum` のコマンド）を実行し、`OK` と出れば一致しています
+- **Windows**：PowerShell で `(Get-FileHash .\Spectra-x.y.z-Windows-x64.zip -Algorithm SHA256).Hash` を実行し、表示された値が `SHA256SUMS.txt` の同じファイル名の行の値と同じか比べます（大文字・小文字の違いは気にしなくてかまいません）
+
 > [!NOTE]
-> 配布版はコード署名をしていない場合があります（設定方法は [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md)）。初回起動時に警告が表示された場合は、次のように開いてください。
+> 配布版はコード署名をしていない場合があります（設定方法は [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md)）。初回起動時に警告が表示された場合は、上の手順でファイルを確かめてから、次のように開いてください。
 >
-> - **macOS**：アプリを右クリック（Control + クリック）→「開く」→「開く」
+> - **macOS 15（Sequoia）以降**：一度開こうとして警告を閉じ、「システム設定」→「プライバシーとセキュリティ」の下のほうにある「Spectra」の「このまま開く」を押し、もう一度「このまま開く」を押してパスワードを入れます
+> - **macOS 14 以前**：アプリを右クリック（Control + クリック）→「開く」→「開く」
 > - **Windows**：「Windows によって PC が保護されました」→「詳細情報」→「実行」
 
 ## 使い方
@@ -149,12 +158,14 @@ Intel 搭載の Mac では、[ソースから実行](#開発)してください�
 
 ## アップデート
 
-新しい版が公開されると、アプリの上の帯でお知らせします（初回の起動時に、確認してよいかを尋ねます。⚙ →「詳細」でオフにできます）。自動では入れ替えないので、帯の「ダウンロード」から [Releases](https://github.com/myuto2490/Spectra/releases/latest) を開き、お使いの OS のファイルで入れ替えてください。
+新しい版が公開されると、アプリの上の帯でお知らせします（起動時に 1 日に 1 回まで確認します。⚙ →「詳細」でオフにできます）。アップデートするまで、起動のたびにお知らせします（「この版を通知しない」を選んだ版は、次の版が出るまでお知らせしません）。自動では入れ替えないので、帯の「ダウンロード」から [Releases](https://github.com/myuto2490/Spectra/releases/latest) を開き、お使いの OS のファイルで入れ替えてください。
 
 - **macOS**：dmg を開き、`Spectra` を「アプリケーション」へドラッグして上書きします（起動中なら先に終了します）。
 - **Windows / Linux**：展開したフォルダを、古いフォルダと入れ替えます。
 
-設定とライブラリはアプリとは別の場所に保存されるので、入れ替えてもそのまま使えます。同期を使っているときは、すべてのパソコンを同じ版に更新してください（古い版では、新しい版で書いたノートや注釈は表示されません）。
+設定とライブラリはアプリとは別の場所に保存されるので、入れ替えてもそのまま使えます。メジャーバージョン（版の番号の最初の数）が同じあいだは、以前の版で作ったライブラリ・設定・同期フォルダを、新しい版で必ず開けます。ライブラリの形式を更新するときは、その前にデータベースを 1 世代バックアップします。
+
+新しい版で使ったデータを古い版で開いたときは、何も書き込まずに止まり、更新をお願いする案内を出します（設定だけは、古い版でも開き、古い版の知らない項目を消さずに残します）。同期しているパソコンの一部だけが新しい版のときも、古い版のパソコンはほかのパソコンのデータを壊さず、同期の形式が新しくなっていれば同期を一時停止して更新を案内します。同期を使っているときは、すべてのパソコンをできるだけ同じ時期に更新してください。詳しい約束と、困ったときの対応は [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) を参照してください。
 
 ## API キーの取得
 
@@ -209,7 +220,7 @@ Spectra は PDF を作り直すのではなく、**元の PDF の本文の文字
 
 翻訳する本文が Google の Gemini API にのみ送信されます。無料枠での送信データの扱いは、上の「重要」の項目を確認してください。
 
-書誌情報を取得するため、PDF に書かれた DOI を [Crossref](https://www.crossref.org/)、arXiv ID を [arXiv](https://arxiv.org/) に送って書誌情報を受け取ります（タイトルや本文、ファイルは送りません。⚙ →「詳細」でオフにできます）。新しい版のお知らせを有効にした場合は、GitHub（api.github.com）に、最新の版の番号を 1 日に 1 回まで問い合わせます（ライブラリや設定、使っている版の番号は送りません。初回に尋ね、⚙ →「詳細」でオフにできます）。Spectra 自体は利用状況などのデータを一切送信しません。本文検索の索引は、このパソコンの中だけに置き（持ち主だけが読めるファイル）、送信も同期もしません。
+書誌情報を取得するため、PDF に書かれた DOI を [Crossref](https://www.crossref.org/)、arXiv ID を [arXiv](https://arxiv.org/) に送って書誌情報を受け取ります（タイトルや本文、ファイルは送りません。⚙ →「詳細」でオフにできます）。新しい版のお知らせのため、既定では起動時に、GitHub（api.github.com）に最新の版の番号を 1 日に 1 回まで問い合わせます（ライブラリや設定、使っている版の番号は送りません。⚙ →「詳細」でオフにできます）。Spectra 自体は利用状況などのデータを一切送信しません。本文検索の索引は、このパソコンの中だけに置き（持ち主だけが読めるファイル）、送信も同期もしません。
 
 ライブラリの同期を有効にした場合は、PDF・訳文・書誌情報を、選んだフォルダに保存します。Spectra 自身は通信せず、そのフォルダを同期するサービス（Google Drive など）がアップロードします。同期は初期状態では無効です。
 </details>
@@ -218,6 +229,8 @@ Spectra は PDF を作り直すのではなく、**元の PDF の本文の文字
 <summary>ライブラリの PDF はどこに保存されますか？</summary>
 
 追加した PDF はライブラリのフォルダにコピーされ、訳文と一緒に保存されます（⚙ →「詳細」→「フォルダ」の「ライブラリ」から開けます）。元のファイルを移動・削除しても、ライブラリの論文はそのまま読めます。
+
+macOS と Linux では、ライブラリ・翻訳キャッシュ・バックアップ・ログなど Spectra が保存するファイルを、持ち主だけが読み書きできる権限で作ります（以前の版で作ったものも、起動のときに直します）。詳しくは [SECURITY.md](SECURITY.md) の「このパソコンに保存するもの」を参照してください。
 </details>
 
 <details>
@@ -263,7 +276,7 @@ Spectra は PDF を作り直すのではなく、**元の PDF の本文の文字
 - 独立した数式、プログラムのコード、著者・所属（機関リポジトリの表紙の著者の並びと引用の書式を含む）、目次・索引、ページ上部の柱。
 - 図・表・数式と重なっていて、置き換えると元の図表や数式を傷つけるおそれがある段落。
 - 訳文が元の枠に収まらない、またはほかの段落の訳文と重なる段落（翻訳の終わりに警告として表示します）。
-- 翻訳エンジンが何度送り直しても英語のまま返した段落（ライブラリでは「◐ 一部」と表示します）。もう一度翻訳すると、残った段落だけを小さく分けて送り直すので、繰り返すと訳せる段落が増えていきます。
+- 翻訳エンジンが何度送り直しても英語のまま返した段落（ライブラリでは「◐ 一部」と表示します）。英語のまま返った段落は、最後に「必ず日本語に訳す」という指示を足して 1 回だけ送り直します。それでも残ったときは、翻訳の終わりに「本文の N 段落が、訳されずに原文のまま残っています（ほかに、見出しや図表の語などの短い語句 M 個）。」とお知らせします。記号・固有名詞・参考文献の項目など、英語のままで差し支えないものだけが残ったときは、お知らせしません。もう一度翻訳すると、残った段落だけを小さく分けて送り直すので、繰り返すと訳せる段落が増えていきます。
 
 また、参考文献は既定では訳しません（右のパネルの「参考文献」をオンにすると訳します）。
 </details>
@@ -318,6 +331,8 @@ Spectra は [GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0-or-late
 主な依存ソフトウェア：[PyMuPDF](https://github.com/pymupdf/PyMuPDF)（AGPL-3.0）、[Qt for Python / PySide6](https://www.qt.io/qt-for-python)（LGPL-3.0）、[fontTools](https://github.com/fonttools/fonttools)（MIT）。
 同梱の Noto Sans JP と、任意でダウンロードできる Noto Serif JP は SIL Open Font License 1.1 です（ライセンス文は [src/spectra/assets/fonts/OFL.txt](src/spectra/assets/fonts/OFL.txt)）。
 
+配布版には、Spectra のライセンス（`LICENSE.txt`）と、同梱している他のソフトウェアのライセンスの全文（`THIRD_PARTY_LICENSES.txt`）を入れています。アプリの「Spectra について」から開けます。
+
 Google および Gemini は Google LLC の商標です。Spectra は Google とは関係のない個人開発のソフトウェアです。
 
 ---
@@ -325,5 +340,5 @@ Google および Gemini は Google LLC の商標です。Spectra は Google と�
 <details>
 <summary>English</summary>
 
-**Spectra** is a free, open-source desktop app (Windows, macOS, Linux) that translates academic PDFs from English into Japanese **while keeping the original layout intact**. Only the running text, headings, captions and footnotes of papers and textbooks are replaced; figures, tables, display equations, author information and references stay untouched. Inline math is kept with its original glyphs and placed naturally inside the Japanese text, which is typeset with proper Japanese line breaking in the bundled Noto Sans JP font. Translation uses the Google Gemini API free tier; translations are cached to save quota, and every result is checked automatically to make sure figures and untranslated text have not changed. Export as translation only, side-by-side, or interleaved. Papers are collected in a reference-manager style library: bibliographic details are read from the PDF and looked up on Crossref / arXiv by DOI or arXiv ID only (this can be turned off in the settings), and can be searched (including the full text of originals and translations, notes and annotation comments, using a local index that never leaves your computer), sorted, starred, grouped into collections and copied as BibTeX; the library can optionally be kept in sync across your own computers through a sync folder you choose (Google Drive, Dropbox, OneDrive, iCloud Drive, Syncthing and so on; off by default, and Spectra itself does not upload anything); translated papers reopen instantly with the original and translation side by side, and several papers can be queued for background translation. The reader shows the current page (n / N), supports page jumps, zoom from 50 to 400 %, search inside the PDF, a page thumbnail and outline pane, and per-paper notes. You can add highlights (five colours), underlines, comments and sticky notes to the original text, list them in the side panel, and optionally include them as standard PDF annotations when exporting. Several Gemini API keys can be registered, and Spectra switches to the next key when one reaches its daily free-tier limit. An optional notice (asked on first launch, checked at most once a day against api.github.com) tells you when a new version is released; nothing is installed automatically. Text inside figures and the contents of tables, as well as tables of contents, indexes and running headers in books, are intentionally left in English. Licensed under AGPL-3.0.
+**Spectra** is a free, open-source desktop app (Windows, macOS, Linux) that translates academic PDFs from English into Japanese **while keeping the original layout intact**. Only the running text, headings, captions and footnotes of papers and textbooks are replaced; figures, tables, display equations, author information and references stay untouched. Inline math is kept with its original glyphs and placed naturally inside the Japanese text, which is typeset with proper Japanese line breaking in the bundled Noto Sans JP font. Translation uses the Google Gemini API free tier; translations are cached to save quota, and every result is checked automatically to make sure figures and untranslated text have not changed. Export as translation only, side-by-side, or interleaved. Papers are collected in a reference-manager style library: bibliographic details are read from the PDF and looked up on Crossref / arXiv by DOI or arXiv ID only (this can be turned off in the settings), and can be searched (including the full text of originals and translations, notes and annotation comments, using a local index that never leaves your computer), sorted, starred, grouped into collections and copied as BibTeX; the library can optionally be kept in sync across your own computers through a sync folder you choose (Google Drive, Dropbox, OneDrive, iCloud Drive, Syncthing and so on; off by default, and Spectra itself does not upload anything); translated papers reopen instantly with the original and translation side by side, and several papers can be queued for background translation. The reader shows the current page (n / N), supports page jumps, zoom from 50 to 400 %, search inside the PDF, a page thumbnail and outline pane, and per-paper notes. You can add highlights (five colours), underlines, comments and sticky notes to the original text, list them in the side panel, and optionally include them as standard PDF annotations when exporting. Several Gemini API keys can be registered, and Spectra switches to the next key when one reaches its daily free-tier limit. A notice tells you when a new version is released (on by default: checked on startup at most once a day against api.github.com, and can be turned off in the settings); nothing is installed automatically. Text inside figures and the contents of tables, as well as tables of contents, indexes and running headers in books, are intentionally left in English. Licensed under AGPL-3.0.
 </details>

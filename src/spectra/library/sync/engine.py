@@ -27,7 +27,14 @@ from pathlib import Path
 
 from ... import __version__
 from ...translate.errors import CancelledError
-from ..errors import HashMismatch, LocalDiskFull, PaperNotFound, RemoteMissing, SyncUnavailable
+from ..errors import (
+    HashMismatch,
+    LocalDiskFull,
+    PaperNotFound,
+    RemoteMissing,
+    SyncError,
+    SyncUnavailable,
+)
 from ..models import Author, Metadata, Paper, Translation
 from ..store import Library
 from . import annotations as AN
@@ -72,7 +79,7 @@ class SyncReport:
     imported: int = 0
     changes: list[RemoteChange] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    read_only: bool = False  # 同期フォルダの形式が新しすぎる
+    read_only: bool = False  # 同期フォルダの形式が新しすぎるので、同期を止めた（読みも書きもしない）
     disk_full: int = 0  # このパソコンの空き容量が足りずに書き出し・取り込みできなかった件数
 
 
@@ -157,6 +164,20 @@ class SyncEngine:
         self._lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._devices: list[DeviceSummary] = []
+        self._forget_parsed_by_other_version()
+
+    def _forget_parsed_by_other_version(self) -> None:
+        """ほかの版のアプリが解析した、同期フォルダのファイルの中身を捨てる（アップデートの後に 1 回だけ全部読み直す）。
+
+        解析は知らない項目を捨てるので、古い版の解析結果を使い続けると、新しい版で足した項目を、ほかの端末が
+        ファイルを書き直すまで読まない（大きさ・時刻が同じなら読み直さないため）。版を下げたときも読み直す。
+        """
+        parser = f"{__version__}/{FORMAT}/{F.FILE_VERSION}"
+        if self.state.get_meta("parsed_by") == parser:
+            return
+        with self.state.tx() as db:
+            db.execute("DELETE FROM remote_files")
+            db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('parsed_by', ?)", (parser,))
 
     # -- 通知 ------------------------------------------------------------------
 
@@ -216,26 +237,33 @@ class SyncEngine:
             self._recover_pending()
             listing = self.storage.list()
             names = {e.path for e in listing}
-            remote = self._refresh_remote(listing, report)
-            if self._newer_format(remote):
+            # 端末の情報だけを先に読み、形式が新しければ、ほかのファイルは読まずに止める（解析結果も記録しない）
+            if self._newer_format(self._refresh_remote(listing, report, devices=True)):
                 report.read_only = True
                 return report
+            remote = self._refresh_remote(listing, report)
             if "format.json" not in names:
                 try:
                     self.storage.write_atomic("format.json", F.encode({"format": FORMAT}))
                 except LocalDiskFull:
                     report.disk_full += 1
+            # 端末の情報（形式の版 format）は、書き出しより先に書く。形式を上げた版の最初の同期で、新しい形のファイルが
+            # 端末の情報より先に届くと、その間に同期した古い端末が読み取り専用にならずに読んでしまう
+            # 書けなければ、その回は書き出さない（新しい形のファイルだけが届くのを避ける。次の回に書き直す）
+            try:
+                self._write_device(names)
+                announced = True
+            except LocalDiskFull:
+                report.disk_full += 1
+                announced = False
             self._check_cancel(cancel)
             self.backup_before_first_sync()
             self._first_join(remote)
             self._scan_local()
             self._check_cancel(cancel)
-            self._export(names, report)
+            if announced:
+                self._export(names, report)
             changes = self._merge(remote, report)
-            try:
-                self._write_device(names)
-            except LocalDiskFull:
-                report.disk_full += 1
             self.state.set_meta("clock", str(self.clock.last))
             if report.exported:
                 self.state.set_meta("last_write", str(time.time()))
@@ -251,14 +279,25 @@ class SyncEngine:
 
     # -- 他の端末のファイル ------------------------------------------------------
 
-    def _refresh_remote(self, listing, report: SyncReport) -> dict:
-        """変わった JSON だけを読み直し、解析済みの中身（他の端末の分）を返す。"""
-        known = {r["path"]: r for r in self.state.query("SELECT path, size, mtime FROM remote_files")}
+    def _refresh_remote(self, listing, report: SyncReport, *, devices: bool = False) -> dict:
+        """変わった JSON だけを読み直し、解析済みの中身（他の端末の分）を返す。
+
+        devices なら端末の情報（devices/）だけを、そうでなければそれ以外を読み直す（返す中身は、記録のすべて）。
+        """
+
+        def mine(key: tuple[str, str] | None) -> bool:
+            return key is not None and (key[0] == "devices") == devices
+
+        known = {
+            r["path"]: r
+            for r in self.state.query("SELECT path, size, mtime FROM remote_files")
+            if mine(self._classify(r["path"]))
+        }
         now = time.time()
         seen = set()
         for e in listing:
             key = self._classify(e.path)
-            if key is None:
+            if not mine(key):
                 continue
             seen.add(e.path)
             row = known.get(e.path)
@@ -266,18 +305,32 @@ class SyncEngine:
                 continue
             try:
                 obj = F.decode(self.storage.read_bytes(e.path, limit=F.MAX_JSON_BYTES))
+                if obj is not None and key[0] != "devices" and F.newer_file(obj):
+                    # この版より新しい形のファイル（v > FILE_VERSION）は、意味を取り違えるおそれがあるので読まない。
+                    # 記録も残さない（アプリを更新したら、大きさ・時刻が同じでも読み直す）。端末の情報は対象にしない
+                    # （形式の版 format を見て同期を止めるために、v があっても必ず読む）
+                    with self.state.tx() as db:
+                        db.execute("DELETE FROM remote_files WHERE path = ?", (e.path,))
+                    continue
                 data = self._parse(key, obj) if obj is not None else None
-            except (RemoteMissing, ValueError):
-                data = None
+                if data is not None and data.get("_kind") == "device" and data.get("device") == self.device.id:
+                    data = None  # 自分の端末の情報（とその競合コピー）は使わないので、名前を手元に残さない
+                blob = dumps(data) if data is not None else None
+                if blob is not None:
+                    blob.encode("utf-8")  # 保存できない文字（対になっていないサロゲート）が残っていないか
             except SyncUnavailable as err:
                 report.errors.append(f"{e.path}: {err}")
                 continue
-            if data is not None and data.get("_kind") == "device" and data.get("device") == self.device.id:
-                data = None  # 自分の端末の情報（とその競合コピー）は使わないので、名前を手元に残さない
+            except (RemoteMissing, ValueError):
+                data = blob = None
+            except (TypeError, OverflowError, UnicodeError, RecursionError, KeyError, AttributeError) as err:
+                # 想定外の値を持つ 1 件のファイルで、同期全体を止めない（そのファイルだけ、届いていないものとして扱う）
+                log.warning("ignored a sync file that could not be read (%s): %s", type(err).__name__, e.path)
+                data = blob = None
             with self.state.tx() as db:
                 db.execute(
                     "INSERT OR REPLACE INTO remote_files (path, size, mtime, data) VALUES (?, ?, ?, ?)",
-                    (e.path, e.size, e.mtime if now - e.mtime > RECENT_SECONDS else -1.0, dumps(data) if data is not None else None),
+                    (e.path, e.size, e.mtime if now - e.mtime > RECENT_SECONDS else -1.0, blob),
                 )
         gone = set(known) - seen
         if gone:
@@ -293,6 +346,10 @@ class SyncEngine:
             if data.get("_kind") == "device":
                 remote["devices"].append(data)
                 continue
+            if devices:
+                continue  # 端末の情報だけを返す（形式の版を確かめる前に、ほかの記録を使わない）
+            if F.newer_file({"v": data.get("_v")}):
+                continue  # 新しい版が解析して記録した、この版より新しい形のファイル（版を下げても使わない）
             if data.get("device") == self.device.id:
                 continue  # 自分のファイル（とその競合コピー）は sync.sqlite3 の記録が正しい
             self._observe(data)
@@ -341,7 +398,7 @@ class SyncEngine:
             }
         if data is None:
             return None
-        return {**data, "_kind": kind, "_key": k}
+        return {**data, "_kind": kind, "_key": k, "_v": obj.get("v")}
 
     def _observe(self, data: dict) -> None:
         stamps = [e[1] for e in data.get("fields", {}).values()]
@@ -384,7 +441,7 @@ class SyncEngine:
             self._devices = [me, *sorted(summaries.values(), key=lambda d: -(d.last_seen or 0))]
 
     def _newer_format(self, remote: dict) -> bool:
-        """ほかの端末が、この版より新しい形式を書いていれば True（同期を読み取り専用にする）。"""
+        """ほかの端末が、この版より新しい形式を書いていれば True（その回の同期を最初で止める。ほかの端末の変更も反映しない）。"""
         return any(d["format"] > FORMAT for d in remote["devices"] if d.get("device") != self.device.id)
 
     def _write_device(self, names: set[str]) -> None:
@@ -568,12 +625,17 @@ class SyncEngine:
         own = loads(row["own"], {}) if row else {}
         applied = loads(row["applied"], {}) if row else {}
         exported = 0
+        # 知らない項目（新しい版が足したもの）は、その 1 つの訳文（pdf_sha）のことなので、同じ訳文を保存し直したときと、
+        # 消したときだけ残す。訳し直して中身が変わったときは捨てる（古い訳文の値を、新しい訳文に付けて出さない）
+        unknown = {k: v for k, v in own.items() if k not in ("hlc", "alive", "pdf_sha", "info")}
         if info is not None and p.has_translation_file:
             pdf_sha = _sha_file(p.translated_path)
-            own = {"hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
+            if pdf_sha != own.get("pdf_sha"):
+                unknown = {}
+            own = {**unknown, "hlc": str(self.clock.tick(info["created_at"])), "alive": True, "pdf_sha": pdf_sha, "info": info}
             applied = {"device": self.device.id, "pdf_sha": pdf_sha}
         elif info is None and base is not None:
-            own = {"hlc": str(self.clock.tick()), "alive": False, "pdf_sha": "", "info": None}
+            own = {**unknown, "hlc": str(self.clock.tick()), "alive": False, "pdf_sha": "", "info": None}
             applied = {}
         elif info is None:
             return
@@ -652,7 +714,9 @@ class SyncEngine:
         for r in self.state.query("SELECT sha, own FROM papers WHERE exported = 0"):
             sha, own = r["sha"], loads(r["own"], {})
             paper = self.library.find_by_sha(sha)
+            # own にある知らない項目（新しい版が足したもの）は、そのまま書き戻す（版を下げても同期フォルダから消さない）
             body = {
+                **own,
                 "kind": "paper", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha,
                 "fields": own.get("fields", {}), "life": own.get("life"), "file": own.get("file", {}),
                 "opened": own.get("opened"), "collections": members.get(sha, {}), "note": own.get("note"),
@@ -680,7 +744,7 @@ class SyncEngine:
                         self.storage.put_file(pdf, paper.translated_path)
                     elif pdf in names:
                         self.storage.delete(pdf)
-                    body = {"kind": "translation", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha, **own}
+                    body = {**own, "kind": "translation", "v": F.FILE_VERSION, "device": self.device.id, "sha": sha}
                     self.storage.write_atomic(F.translation_json_path(sha, self.device.id), F.encode(body))
                 except LocalDiskFull:
                     report.disk_full += 1
@@ -692,6 +756,7 @@ class SyncEngine:
             own = loads(r["own"], {})
             if own.get("name") or own.get("life"):
                 body = {
+                    **own,  # 知らない項目も書き戻す（論文と同じ）
                     "kind": "collection", "v": F.FILE_VERSION, "device": self.device.id, "uid": r["uid"],
                     "name": own.get("name"), "life": own.get("life"),
                 }
@@ -960,6 +1025,8 @@ class SyncEngine:
                 if winner["device"] == self.device.id:
                     base = translation_info(paper.translation)
                 else:
+                    if not self._translation_arrived(paper, winner, own):
+                        continue  # 新しい訳文の PDF がまだ届いていない。旧い訳文を残し、次の同期でもう一度試す
                     info = Translation(paper_id=paper.id, **winner["info"])
                     with self.library.quiet():
                         self.library.sync_set_translation(paper.id, info)
@@ -976,6 +1043,26 @@ class SyncEngine:
                 )
             changes.append(RemoteChange("translation", sha, paper.id))
         return changes
+
+    def _translation_arrived(self, paper: Paper, winner: dict, own: dict) -> bool:
+        """ほかの端末の訳文に置き換えてよいか: その PDF が同期フォルダにあり、ハッシュが合うか。
+
+        置き換えると、手元の訳文のファイルと、同期フォルダの自分の訳文が消える。新しい訳文の PDF が届く前
+        （同期アプリの遅れ・欠け・途中までのファイル）に消すと、どちらの版も開けなくなるので、確かめてから置き換える。
+        失うものがなければ（手元にも同期フォルダにも自分の訳文がない）、これまでどおり確かめずに置き換える
+        （PDF は開くときに取得し、そこでハッシュを確かめる）。
+        """
+        if not paper.has_translation_file and not own.get("alive"):
+            return True
+        src = F.translation_pdf_path(paper.sha256, winner["device"])
+        try:
+            if not self.storage.exists(src):
+                self.storage.request_download(src)
+                return False
+            return self.storage.sha256(src) == winner["pdf_sha"]
+        except (SyncError, OSError) as e:
+            log.info("translation for %s has not arrived yet: %s", paper.sha256[:12], e)
+            return False
 
     # -- 反映の途中で落ちたとき（エコーの防止） ---------------------------------------
 

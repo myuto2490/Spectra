@@ -310,7 +310,7 @@ class PaperTableModel(QAbstractTableModel):
             if key == "year":
                 return str(md.year) if md.year else ""
             if key == "venue":
-                return md.venue
+                return p.display_venue
             if key == "status":
                 return translation_status(p, self._jobs.get(p.id), self._percent.get(p.id))[0]
             if key == "added":
@@ -331,7 +331,7 @@ class PaperTableModel(QAbstractTableModel):
             if key == "year":
                 return md.year or 0
             if key == "venue":
-                return md.venue.casefold()
+                return p.display_venue.casefold()
             if key == "status":
                 order = {"running": 0, "queued": 1, "failed": 2, "done": 3, "partial": 4, "none": 5}
                 return order[translation_status(p, self._jobs.get(p.id))[1]]
@@ -509,7 +509,7 @@ class PaperFilterProxy(QSortFilterProxyModel):
                     p.display_title,
                     p.file_name,
                     " ".join(a.full() for a in md.authors),
-                    md.venue,
+                    p.display_venue,
                     str(md.year or ""),
                     md.doi,
                     md.arxiv_id,

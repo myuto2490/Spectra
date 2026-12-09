@@ -25,9 +25,10 @@ from ..translate.service import PartialTranslationError, TranslationPlan, plan, 
 from . import qa
 from .analysis import analyze_document, page_range
 from .export import build_output, finalize
-from .models import DocumentAnalysis
+from .models import BlockKind, DocumentAnalysis, Segment
 from .options import AnalysisOptions, RenderOptions
 from .render import Renderer, RenderReport
+from .textnorm import is_short_phrase, needs_translation
 
 log = logging.getLogger(__name__)
 
@@ -117,6 +118,28 @@ def unrotated(doc: pymupdf.Document):
     finally:
         for pno, rot in rotations.items():
             doc[pno].set_rotation(rot)
+
+
+def untranslated_notice(left: list[Segment], partial_note: str = "") -> str:
+    """訳せずに原文のまま残った段落の注意。
+
+    - 途中で止まった（partial_note がある。無料枠の超過など）ときは、送ってもいない段落が残るので、
+      残ったものをすべて数え、必ず注意を出す
+    - 最後まで送れたときは、翻訳エンジンが英語のまま返した段落のうち、訳すべき英語（needs_translation）だけを数える。
+      記号・固有名詞・略語・URL・参考文献の行などは、原文のままで差し支えないので数えない
+    - 本文（文の段落）と、短い語句（見出し・題、図表の中の語など）に分けて数を伝える
+    """
+    counted = left if partial_note else [s for s in left if needs_translation(s.source)]
+    if not counted:
+        return ""
+    short = sum(1 for s in counted if s.kind in (BlockKind.HEADING, BlockKind.TITLE) or is_short_phrase(s.source))
+    prose = len(counted) - short
+    if prose:
+        note = partial_note or "一部の段落を翻訳できませんでした"
+        extra = f"（ほかに、見出しや図表の語などの短い語句 {short} 個）" if short else ""
+        return f"{note}。本文の {prose} 段落が、訳されずに原文のまま残っています{extra}。"
+    note = partial_note or "一部の語句を翻訳できませんでした"
+    return f"{note}。見出しや図表の語などの短い語句 {short} 個が、訳されずに原文のまま残っています。"
 
 
 class TranslationJob:
@@ -240,7 +263,11 @@ class TranslationJob:
 
             # 検査
             self._report(Stage.VERIFY, 0, 1)
-            report = qa.check(original, doc, a, written, pixels=self.verify) if self.verify else qa.QAReport()
+            report = (
+                qa.check(original, doc, a, written, pixels=self.verify, drawn=render_report.drawn)
+                if self.verify
+                else qa.QAReport()
+            )
             self._report(Stage.VERIFY, 1, 1)
 
         # 保存
@@ -255,8 +282,9 @@ class TranslationJob:
         self._report(Stage.SAVE, 1, 1)
 
         warnings = list(getattr(self.translator, "notices", []))
-        if untranslated:
-            warnings.append(f"{partial_note or '一部の段落を翻訳できませんでした'}。{untranslated} 個の段落は原文のままです。")
+        notice = untranslated_notice([s for s in a.segments if not s.translated], partial_note)
+        if notice:
+            warnings.append(notice)
         if render_report.kept_original:
             warnings.append(
                 f"{len(render_report.kept_original)} 個の段落は、訳文が元の枠に収まらない、または他の段落と重なるため、原文のまま残しました。"

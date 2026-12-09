@@ -1,0 +1,257 @@
+{
+ "cache": {
+  "engine": "gemini",
+  "formality": "prefer_more",
+  "items": {
+   "Synthetic sentence one.": "作り物の文その 1。",
+   "Synthetic sentence two.": "作り物の文その 2。"
+  },
+  "model": "gemini-3.5-flash-lite",
+  "namespace": "gemini|EN|JA|gemini-3.5-flash-lite|polite|p2"
+ },
+ "device": {
+  "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "name": "Fixture A"
+ },
+ "library": {
+  "collections": [
+   "Empty collection",
+   "Reading list"
+  ],
+  "papers": [
+   {
+    "annotations": [],
+    "collections": [],
+    "edited": [],
+    "favorite": false,
+    "file_name": "gamma.pdf",
+    "meta_status": "pending",
+    "metadata": {
+     "abstract": "",
+     "arxiv_id": "",
+     "authors": [],
+     "doi": "",
+     "issue": "",
+     "pages": "",
+     "source": "heuristic",
+     "title": "Synthetic Paper Gamma (trashed)",
+     "url": "",
+     "venue": "",
+     "volume": "",
+     "year": null
+    },
+    "note": "",
+    "page_count": 1,
+    "sha256": "2764306dae5e40a3ea101e1024ef247721546794bba90cbd130e709611ba6dd4",
+    "translation": null,
+    "trashed": true
+   },
+   {
+    "annotations": [
+     {
+      "color": "pink",
+      "comment": "付箋のコメント",
+      "id": "352e82f175bf45df8e5441e7e28d2bc3",
+      "kind": "note",
+      "page": 0,
+      "quads": [
+       [
+        400.0,
+        400.0,
+        400.0,
+        400.0
+       ]
+      ],
+      "quote": ""
+     }
+    ],
+    "collections": [
+     "Reading list"
+    ],
+    "edited": [],
+    "favorite": false,
+    "file_name": "beta.pdf",
+    "meta_status": "pending",
+    "metadata": {
+     "abstract": "",
+     "arxiv_id": "0000.00000",
+     "authors": [],
+     "doi": "",
+     "issue": "",
+     "pages": "",
+     "source": "arxiv",
+     "title": "Synthetic Paper Beta",
+     "url": "",
+     "venue": "",
+     "volume": "",
+     "year": 2023
+    },
+    "note": "",
+    "page_count": 2,
+    "sha256": "4022ab3eb5d7b43d113d9a1d68da4affa740bdeb6efe992e85040ba67e89e4f3",
+    "translation": null,
+    "trashed": false
+   },
+   {
+    "annotations": [
+     {
+      "color": "yellow",
+      "comment": "ハイライトのコメント",
+      "id": "2d5b774f3a9a4129b1bcf68e415ff140",
+      "kind": "highlight",
+      "page": 0,
+      "quads": [
+       [
+        72.0,
+        90.0,
+        300.0,
+        104.0
+       ]
+      ],
+      "quote": "Synthetic alpha page 1"
+     },
+     {
+      "color": "blue",
+      "comment": "",
+      "id": "250391c7201b401198948c944e8e86f6",
+      "kind": "underline",
+      "page": 1,
+      "quads": [
+       [
+        72.0,
+        120.0,
+        280.0,
+        132.0
+       ]
+      ],
+      "quote": "Synthetic text"
+     }
+    ],
+    "collections": [
+     "Reading list"
+    ],
+    "edited": [
+     "authors",
+     "title",
+     "year"
+    ],
+    "favorite": true,
+    "file_name": "alpha.pdf",
+    "meta_status": "done",
+    "metadata": {
+     "abstract": "",
+     "arxiv_id": "",
+     "authors": [
+      {
+       "family": "Tester",
+       "given": "Ada"
+      },
+      {
+       "family": "Sample",
+       "given": "Bo"
+      }
+     ],
+     "doi": "",
+     "issue": "",
+     "pages": "",
+     "source": "manual",
+     "title": "Synthetic Paper Alpha",
+     "url": "",
+     "venue": "",
+     "volume": "",
+     "year": 2024
+    },
+    "note": "ノートの本文（作り物）\n2 行目",
+    "page_count": 3,
+    "sha256": "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1",
+    "translation": {
+     "chars": 345,
+     "created_at": 1700000000.0,
+     "first_page": 0,
+     "formality": "plain",
+     "last_page": null,
+     "model": "gemini-3.5-flash-lite",
+     "options": {
+      "translate_captions": true
+     },
+     "segments": 12,
+     "untranslated": 1
+    },
+    "trashed": false
+   },
+   {
+    "annotations": [],
+    "collections": [],
+    "edited": [],
+    "favorite": false,
+    "file_name": "delta.pdf",
+    "meta_status": "done",
+    "metadata": {
+     "abstract": "",
+     "arxiv_id": "",
+     "authors": [],
+     "doi": "",
+     "issue": "",
+     "pages": "",
+     "source": "heuristic",
+     "title": "Synthetic Paper Delta (from B)",
+     "url": "",
+     "venue": "",
+     "volume": "",
+     "year": null
+    },
+    "note": "",
+    "page_count": 1,
+    "sha256": "c0c380dcd3e935d39d755f7bf13607e88db28228c2d80ba30e1a189c2c160d3b",
+    "translation": null,
+    "trashed": false
+   }
+  ]
+ },
+ "settings": {
+  "api_keys": [
+   {
+    "id": "default",
+    "label": "メイン",
+    "provider": "gemini"
+   }
+  ],
+  "appearance": "dark",
+  "auto_fallback": true,
+  "custom_font_path": "",
+  "device_name": "Fixture A",
+  "engine": "gemini",
+  "font": "noto-serif",
+  "formality": "prefer_more",
+  "gemini_model": "gemini-3.5-flash-lite",
+  "key_auto_switch": true,
+  "last_open_dir": "/compat/pdfs",
+  "last_save_dir": "/compat",
+  "metadata_lookup": false,
+  "output_mode": "side_by_side",
+  "reading_state": {
+   "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1": {
+    "fit": "width",
+    "page": 1,
+    "ratio": 0.25,
+    "zoom": 1.5
+   }
+  },
+  "schema": 6,
+  "side_panel_tab": "note",
+  "skip_references": false,
+  "sync_enabled": true,
+  "sync_folder": "/compat",
+  "translate_captions": true,
+  "translate_footnotes": false,
+  "update_check": "off",
+  "update_last_checked": 1700000000.0,
+  "update_skipped_version": "9.9.9",
+  "use_cache": true,
+  "verify_layout": false,
+  "window": {
+   "geometry": "AAAA"
+  }
+ },
+ "tag": "v0.4.0"
+}

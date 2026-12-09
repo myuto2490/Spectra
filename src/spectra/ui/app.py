@@ -10,13 +10,24 @@ from pathlib import Path
 from .. import APP_ID, APP_NAME, __version__
 
 
+class _PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """ログのファイルを、持ち主だけが読めるようにする（作り直す・切り替えるたびに 600 にする）。"""
+
+    def _open(self):
+        from ..config.private import FILE_MODE, tighten
+
+        stream = super()._open()
+        tighten(Path(self.baseFilename), FILE_MODE)
+        return stream
+
+
 def _setup_logging() -> None:
     from ..config import paths
+    from ..config.private import private_dir
 
     try:
-        log_dir = paths.log_dir()
-        log_dir.mkdir(parents=True, exist_ok=True)
-        handler: logging.Handler = logging.handlers.RotatingFileHandler(
+        log_dir = private_dir(paths.log_dir())
+        handler: logging.Handler = _PrivateRotatingFileHandler(
             log_dir / "spectra.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
         )
     except OSError:
@@ -85,6 +96,9 @@ def create_app(argv: list[str] | None = None):
 def main() -> int:
     _setup_logging()
     _install_excepthook()
+    from ..config.private import secure_existing
+
+    secure_existing()  # 以前の版が作ったキャッシュ・ライブラリ・バックアップ・ログを、持ち主だけが読めるように直す
     if sys.platform == "win32":
         # タスクバーで Python ではなく Spectra のアイコンを表示する
         try:

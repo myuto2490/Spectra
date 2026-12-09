@@ -56,6 +56,8 @@ class RenderReport:
     kept_original: list[SegmentReport] = field(default_factory=list)
     # 消去に巻き込まれた翻訳対象外の記号を、原文から戻せなかったページ（0 始まり）
     restore_failed: list[int] = field(default_factory=list)
+    # ページ（0 始まり）ごとの、描いた訳文の範囲 (段落, 枠の番号, 範囲, 1 行の高さ)。レイアウト検査で重なりを調べる
+    drawn: dict[int, list[tuple[str, int, Rect, float]]] = field(default_factory=lambda: defaultdict(list))
 
     @property
     def shrunk(self) -> list[SegmentReport]:
@@ -174,6 +176,7 @@ class PageGeometry:
         self.others: list[Rect] = list(pa.figure_rects) + list(pa.table_rects)
         page_area = page.rect.width * page.rect.height
         self.others += [r for r in pa.drawing_rects if rect_area(r) < page_area * 0.5]
+        self.others += _image_rules(page)
         xs = [b[1] for b in self.blocks if (b[1][2] - b[1][0]) > 0]
         if xs:
             self.content: Rect = (
@@ -184,12 +187,43 @@ class PageGeometry:
             )
         else:
             self.content = self.page_rect
+        self.columns = _two_columns(pa, self.content)
 
     def obstacles(self, exclude_blocks: set[int], own: Rect) -> list[Rect]:
         result = [r for idx, r in self.blocks if idx not in exclude_blocks]
         # 自分を内包する背景の枠などは障害物ではない
         result += [r for r in self.others if rect_area(rect_intersect(r, own)) <= 0]
         return result
+
+
+def _image_rules(page: pymupdf.Page) -> list[Rect]:
+    """細長い画像で描いた罫線（dvips などが 1×1 の画像を引き伸ばして描く、表の枠の線）の範囲。"""
+    try:
+        infos = page.get_image_info()
+    except Exception:
+        return []
+    out = []
+    for info in infos:
+        x0, y0, x1, y1 = info["bbox"]
+        w, h = x1 - x0, y1 - y0
+        if min(w, h) <= 1.5 and max(w, h) >= 8:
+            out.append((x0, y0, x1, y1))
+    return out
+
+
+def _two_columns(pa: PageAnalysis, content: Rect) -> tuple[float, float] | None:
+    """2 段組のページなら (左の段の右端, 右の段の左端)。1 段組なら None。
+
+    左右の半分のそれぞれに、本文の段落（2 行以上で、文字の範囲の幅の 35% 以上）が 2 つ以上あるページを 2 段組とする。
+    """
+    mid = (content[0] + content[2]) / 2
+    wide = (content[2] - content[0]) * 0.35
+    paragraphs = [d.block.bbox for d in pa.decisions if len(d.block.lines) >= 2 and d.block.bbox[2] - d.block.bbox[0] >= wide]
+    left = [b for b in paragraphs if b[2] <= mid]
+    right = [b for b in paragraphs if b[0] >= mid]
+    if len(left) < 2 or len(right) < 2:
+        return None
+    return (max(b[2] for b in left), min(b[0] for b in right))
 
 
 def _expand(region: Region, geo: PageGeometry, own_blocks: set[int], horizontal: bool, vertical: bool) -> Rect:
@@ -202,6 +236,14 @@ def _expand(region: Region, geo: PageGeometry, own_blocks: set[int], horizontal:
         band = [o for o in obstacles if o[1] < y1 - 0.5 and o[3] > y0 + 0.5]
         right_limit = min([o[0] for o in band if o[0] >= x1 - 0.5] + [geo.content[2] + margin]) - margin
         left_limit = max([o[2] for o in band if o[2] <= x0 + 0.5] + [geo.content[0] - margin]) + margin
+        # 2 段組のページでは、段の間の余白に広げない（左の段は左の段の右端まで、右の段は右の段の左端まで）
+        if geo.columns is not None:
+            left_edge, right_edge = geo.columns
+            gutter = (left_edge + right_edge) / 2  # 段の間の余白の中央より左にある枠は、左の段の枠
+            if x1 <= gutter:
+                right_limit = min(right_limit, max(x1, left_edge))
+            if x0 >= gutter:
+                left_limit = max(left_limit, min(x0, right_edge))
         if region.style.align.value == "center":
             room = max(0.0, min(right_limit - x1, x0 - left_limit))
             x0, x1 = x0 - room, x1 + room
@@ -213,10 +255,19 @@ def _expand(region: Region, geo: PageGeometry, own_blocks: set[int], horizontal:
         below = [
             max(o[1], y1) for o in obstacles if o[3] > y1 + 0.5 and o[1] > y0 + 0.5 and o[0] < x1 - 0.5 and o[2] > x0 + 0.5
         ]
+        # 枠の下端に重なる横線（表の罫線・囲みの下の線）。枠と重なるので障害物から外れるが、
+        # 枠の幅いっぱいに引かれていれば、その線より下へは広げない（訳文が線をまたがないように）
+        below += [y1 for o in geo.others if _closes_below(o, x0, y0, x1, y1)]
         bottom = min(below + [geo.content[3] + 0.5])
         limit = y1 + region.style.line_pitch * 3
         y1 = max(y1, min(bottom - size * 0.5, limit))
     return (x0, y0, x1, y1)
+
+
+def _closes_below(o: Rect, x0: float, y0: float, x1: float, y1: float) -> bool:
+    """o が、枠 (x0, y0, x1, y1) の下端に重なり、枠の幅いっぱいに引かれた細い横線か。"""
+    thin = o[3] - o[1] <= 1.5
+    return thin and o[1] > y0 + 0.5 and y1 - 1.5 <= o[3] <= y1 + 0.5 and o[0] <= x0 + 1.0 and o[2] >= x1 - 1.0
 
 
 class Renderer:
@@ -242,6 +293,9 @@ class Renderer:
         self._trial: pymupdf.Document | None = None  # 記号を貼れるかを試すための文書
         # 段落中の数式を移すときの切り抜きの範囲（文字の範囲より長い分数の横線などを含めたもの）
         self._extent: dict[int, Rect] = {}
+        # 段落中の数式に付随する線（分数の横線・根号の上線など）の範囲。切り抜きの上下を決めるのに使う
+        self._run_lines: dict[int, list[Rect]] = defaultdict(list)
+        self._source_glyphs: dict[int, list[tuple[str, tuple[float, float], Rect]]] = {}
 
     def geometry(self, pno: int) -> PageGeometry:
         if pno not in self._geo:
@@ -270,16 +324,41 @@ class Renderer:
                 last = i == len(seg.regions) - 1
                 rect = _expand(r, self.geometry(r.page), own[r.page], horizontal=single_line, vertical=last)
             earlier = [f.rect for f in frames if f.page == r.page]
-            clipped = self._clip_to_neighbors(seg, r.page, rect, earlier)
+            clipped = self._clip_to_neighbors(seg, r.page, rect, earlier, own=r.rect)
             offset = None if r.first_baseline is None else r.first_baseline - r.rect[1]
             if offset is not None:
                 offset -= clipped[1] - rect[1]  # 上端を下げた分、原文の 1 行目の位置は枠の上端に近づく
                 offset = offset if offset > 0 else None
-            frames.append(Frame(page=r.page, rect=clipped, style=r.style, first_baseline_offset=offset))
+            room = self._room_below(seg, i, clipped)
+            frames.append(Frame(page=r.page, rect=clipped, style=r.style, first_baseline_offset=offset, room_below=room))
         return frames
 
-    def _clip_to_neighbors(self, seg: Segment, pno: int, rect: Rect, earlier: list[Rect] = ()) -> Rect:
+    def _room_below(self, seg: Segment, index: int, rect: Rect) -> float:
+        """枠 rect の下端から、すぐ下にあるもの（他の段落の枠・訳さないテキスト・図表・罫線）までの空き（pt）。
+
+        最後の行の字は、この空きの分だけ枠の下にはみ出してよい（layout._frame_capacity）。
+        """
+        r = seg.regions[index]
+        x0, y0, x1, y1 = rect
+        own = {o.block_index for o in seg.regions if o.page == r.page}
+        geo = self.geometry(r.page)
+        below = list(geo.obstacles(own, r.rect))
+        below += [o for sid, o in self._translated_rects(r.page) if sid != seg.id]
+        below += [o.rect for k, o in enumerate(seg.regions) if k != index and o.page == r.page]
+        below += [o for o in geo.others if _closes_below(o, x0, y0, x1, y1)]  # 枠の下端の罫線より下にははみ出さない
+        tops = [o[1] for o in below if min(x1, o[2]) - max(x0, o[0]) > 1 and o[3] > y1 and o[1] > y0]
+        bottom = min(tops + [geo.page_rect[3]])
+        return max(0.0, bottom - y1)
+
+    def _clip_to_neighbors(
+        self, seg: Segment, pno: int, rect: Rect, earlier: list[Rect] = (), own: Rect | None = None
+    ) -> Rect:
         """他の段落の枠と重なる部分を削る（訳文どうしが重なって書かれることを防ぐ）。
+
+        上下の段落の枠が重なるとき、境目は下の段落の枠の上端にする（上の段落の枠の下端をそこまで削る）。
+        上の段落の最終行の矩形は、数式の記号の高い字形の枠で下に伸びていることがあり、下の段落の上端も
+        上の枠の下端まで下げると、どちらの段落にも属さない帯ができて、両方の段落が縮み、下の段落が下にずれる。
+        own: この枠の元の領域（広げる前）。上の段落がこの領域と左右に重なるなら、上の段落の側で削られる。
 
         earlier: 同じ段落の、このページの前の枠。段落の続きの枠が前の枠と上下に重なっている
         （1 行が数式で左右のブロックに分かれ、続きのブロックが前の行の高さから始まる）と、
@@ -295,6 +374,8 @@ class Renderer:
             if o[1] >= y0 and o[1] < y1:  # 下にある枠に食い込んでいる
                 y1 = max(y0 + 1, o[1] - 0.5)
             elif o[3] <= y1 and o[3] > y0 and o[1] < y0:  # 上にある枠が食い込んでいる
+                if own is not None and min(own[2], o[2]) - max(own[0], o[0]) > 1 and o[1] < own[1]:
+                    continue  # 上の段落の枠が、この枠の上端で削られる
                 y0 = min(y1 - 1, o[3] + 0.5)
         return (x0, y0, x1, y1)
 
@@ -390,6 +471,8 @@ class Renderer:
                     if pr.run_id in movable:
                         transplants.append((run, pr))
             report.segments.append(SegmentReport(seg.id, seg.regions[0].page, result.scale, result.fits))
+            for i, (pno, rect) in enumerate(result.used):
+                report.drawn[pno].append((seg.id, i, rect, result.line_height))
             done += 1
             if progress:
                 progress(done, total)
@@ -564,6 +647,72 @@ class Renderer:
             stamps[pno] = (stamp_doc, sp.number)
         return stamps
 
+    def _clip_box(self, run: InlineRun) -> Rect:
+        """段落中の数式を移すときの切り抜きの範囲。
+
+        文字の範囲（字形の枠）は、大きな括弧などで原文の隣の行まで伸びることがあり、そのまま切り抜くと
+        隣の行の字も一緒に移って訳文に重なる。上下だけ、数式の字形の実際の輪郭と付随する線の範囲まで狭める。
+        字形の輪郭を調べられないとき（スキャンしたページなど）は狭めない。
+        """
+        box = self._extent.get(id(run), run.bbox)
+        if box is None or run.page is None or self.source is None or self.scanned(run.page):
+            return box  # type: ignore[return-value]
+        ink = [*self._run_glyph_boxes(run), *self._run_lines.get(id(run), ())]
+        if not ink:
+            return box
+        pad = 0.5
+        y0 = max(box[1], min(r[1] for r in ink) - pad)
+        y1 = min(box[3], max(r[3] for r in ink) + pad)
+        return (box[0], y0, box[2], y1) if y1 > y0 else box
+
+    def _run_glyph_boxes(self, run: InlineRun) -> list[Rect]:
+        """数式を構成するスパンの字形の実際の範囲。
+
+        スパンは、文字列・左端・ベースラインの位置が要素と一致するものに限る（同じ字が別の行の同じ位置にあっても取り違えない）。
+        """
+        if run.origin is None or run.base_size is None or run.bbox is None:
+            return []
+        if run.page not in self._source_glyphs:
+            self._source_glyphs[run.page] = self._glyph_spans(run.page)  # type: ignore[index]
+        visible = [p for p in run.pieces if p.text.strip()]
+        if not visible or any(p.dx_ratio is None for p in visible):
+            return []
+        x0, base = run.origin
+        size = run.base_size
+        pieces = [(p.text.strip(), x0 + p.dx_ratio * size, base - p.rise_ratio * size) for p in visible]  # type: ignore[operator]
+        bx0, by0, bx1, by1 = run.bbox
+        boxes: list[Rect] = []
+        matched: set[int] = set()
+        for text, (left, y), ink in self._source_glyphs[run.page]:  # type: ignore[index]
+            cx, cy = (ink[0] + ink[2]) / 2, (ink[1] + ink[3]) / 2
+            if not (bx0 - 1 <= cx <= bx1 + 1 and by0 - 1 <= cy <= by1 + 1):
+                continue
+            hits = {i for i, (t, px, py) in enumerate(pieces) if text == t and abs(left - px) < 0.6 and abs(y - py) < 1.0}
+            if hits:
+                matched |= hits
+                boxes.append(ink)
+        # 対応の取れない要素が 1 つでもあれば、その字形の範囲が分からないので狭めない（数式を欠けさせない）
+        return boxes if len(matched) == len(pieces) else []
+
+    def _glyph_spans(self, pno: int) -> list[tuple[str, tuple[float, float], Rect]]:
+        """元のページのスパンごとの (文字列, 始点（左端とベースライン）, 字形の実際の範囲)。"""
+        out: list[tuple[str, tuple[float, float], Rect]] = []
+        try:
+            raw = self.source[pno].get_text("rawdict", flags=TEXT_FLAGS | pymupdf.TEXT_ACCURATE_BBOXES)  # type: ignore[index]
+        except Exception:
+            return out
+        for b in raw.get("blocks", ()):
+            for ln in b.get("lines", ()):
+                for s in ln.get("spans", ()):
+                    chars = [c for c in s.get("chars", ()) if c["c"].strip()]
+                    if not chars:
+                        continue
+                    text = "".join(c["c"] for c in s["chars"]).strip()
+                    boxes = [c["bbox"] for c in chars]
+                    ink = (min(r[0] for r in boxes), min(r[1] for r in boxes), max(r[2] for r in boxes), max(r[3] for r in boxes))
+                    out.append((text, tuple(s["chars"][0]["origin"]), ink))
+        return out
+
     def _transplant(
         self, page: pymupdf.Page, run: InlineRun, pr: PlacedRun, stamps: dict[int, tuple[pymupdf.Document, int]]
     ) -> None:
@@ -572,7 +721,7 @@ class Renderer:
         字形・分数の線・根号のほか、文字コードの対応が分からない記号（Δ など）も正しく再現できる。
         配置した部分の外側は切り抜かれ、文字の抽出にも含まれない。
         """
-        box = self._extent.get(id(run), run.bbox)
+        box = self._clip_box(run)
         target = pymupdf.Rect(_run_target(run, pr, box))  # type: ignore[arg-type]
         if target.is_empty:
             return
@@ -625,6 +774,8 @@ class Renderer:
                         continue
                     taken.add(i)
                     found.append(({**d, "_page": pno}, run, pr))
+                    half = (d.get("width") or 1.0) / 2
+                    self._run_lines[id(run)].append((r[0] - half, r[1] - half, r[2] + half, r[3] + half))
                     if bar and (r[0] < run.bbox[0] or r[2] > run.bbox[2]):  # type: ignore[index]
                         # 移すときの切り抜きを、文字の範囲からはみ出した横線の端まで広げる（左右だけ）
                         w = (d.get("width") or 1.0) / 2

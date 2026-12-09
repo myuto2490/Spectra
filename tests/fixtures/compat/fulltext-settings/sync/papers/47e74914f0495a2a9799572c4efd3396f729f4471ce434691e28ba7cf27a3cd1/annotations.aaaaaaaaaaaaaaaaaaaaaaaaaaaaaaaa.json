@@ -1,0 +1,65 @@
+{
+ "device": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "items": {
+  "9655f5bd0aaf4932a2af2a93186a8cab": {
+   "color": [
+    "yellow",
+    "1796733840600.000023.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "comment": {
+    "hlc": "1796733840600.000023.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "text": "ハイライトのコメント",
+    "vv": {
+     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "1796733840600.000023.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+   },
+   "created_at": 1796733840.593129,
+   "kind": [
+    "highlight",
+    "1796733840600.000023.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "life": [
+    true,
+    "1796733840600.000023.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "page": 0,
+   "quads": [
+    [
+     72.0,
+     90.0,
+     300.0,
+     104.0
+    ]
+   ],
+   "quote": "Synthetic alpha page 1"
+  },
+  "c0cf924f37d142279ddc317ee8b31e46": {
+   "color": [
+    "blue",
+    "1796733840600.000024.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "created_at": 1796733840.5932999,
+   "kind": [
+    "underline",
+    "1796733840600.000024.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "life": [
+    true,
+    "1796733840600.000024.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   ],
+   "page": 1,
+   "quads": [
+    [
+     72.0,
+     120.0,
+     280.0,
+     132.0
+    ]
+   ],
+   "quote": "Synthetic text"
+  }
+ },
+ "kind": "annotations",
+ "sha": "47e74914f0495a2a9799572c4efd3396f729f4471ce434691e28ba7cf27a3cd1",
+ "v": 1
+}

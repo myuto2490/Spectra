@@ -81,22 +81,32 @@ def _reject_constant(name: str):
     raise ValueError(f"{name} is not allowed")  # NaN・Infinity は JSON の規格外なので受け付けない
 
 
+def newer_file(obj: dict) -> bool:
+    """この版より新しい形のファイルか。v は「このファイルを読める最小の版」で、FILE_VERSION より大きければ読まない。"""
+    v = obj.get("v")
+    return isinstance(v, int) and not isinstance(v, bool) and v > FILE_VERSION
+
+
 def clean_text(value: str, *, strict: bool = False) -> str:
     """ほかの端末から来た文字列から、見えない文字を除く（見た目が同じで中身の違う文字列によるなりすましを防ぐ）。
 
     除くのは、制御文字（Unicode の一般カテゴリ Cc。改行とタブは残す）と書式文字（Cf: ゼロ幅スペース U+200B〜U+200F、
     U+2060〜U+2064、BOM U+FEFF、表示の向きを入れ替える U+202A〜U+202E・U+2066〜U+2069、ソフトハイフンなど）。
     ゼロ幅非接合子・接合子（U+200C・U+200D）は、文章では残し、strict（端末名・ファイル名）では除く。
+    対になっていないサロゲート（Cs。JSON の "\\ud800" から作れる）も除く（UTF-8 にできず、保存で失敗するため）。
     """
     keep = _KEEP if strict else _KEEP | _JOINERS
-    return "".join(c for c in value if c in keep or unicodedata.category(c) not in ("Cc", "Cf"))
+    return "".join(c for c in value if c in keep or unicodedata.category(c) not in ("Cc", "Cf", "Cs"))
 
 
 def _time(value) -> float | None:
     """時刻（秒）として妥当な値だけを通す。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:  # 浮動小数点にできない大きな整数（10**400 など）
+        return None
     return value if math.isfinite(value) and 0 < value < _MAX_TIME else None
 
 
@@ -216,7 +226,7 @@ def parse_translation(obj: dict, sha: str) -> dict | None:
             return None
         created = _time(info.get("created_at"))
         options = info.get("options") if isinstance(info.get("options"), dict) else {}
-        if len(json.dumps(options, ensure_ascii=False, default=str)) > MAX_OPTIONS_BYTES:
+        if not _storable(options):
             options = {}
         if created is None:
             return None
@@ -232,6 +242,14 @@ def parse_translation(obj: dict, sha: str) -> dict | None:
             "created_at": created,
         }
     return {"device": obj["device"], "hlc": obj["hlc"], "alive": obj["alive"], "pdf_sha": pdf_sha if obj["alive"] else "", "info": info if obj["alive"] else None}
+
+
+def _storable(options: dict) -> bool:
+    """訳文の設定（中身は検証しない辞書）を、そのまま JSON・UTF-8 にして保存できるか（大きさも上限以内か）。"""
+    try:
+        return len(json.dumps(options, ensure_ascii=False).encode("utf-8")) <= MAX_OPTIONS_BYTES
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return False
 
 
 def parse_collection(obj: dict, uid: str) -> dict | None:

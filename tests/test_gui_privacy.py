@@ -150,18 +150,20 @@ def test_html_in_paper_metadata_is_shown_as_plain_text(app, tmp_path, monkeypatc
         d = w.library_view.detail
         for lb in (d.title, d.abstract):
             assert lb.textFormat() == Qt.TextFormat.PlainText
-        assert d.title.text() == HTML_TITLE
+        # 書式のタグ（<b>・<a>）は除いて見せ、それ以外のタグらしい文字列は、解釈せずにそのまま見せる
+        shown = "Bold <img src='file:///etc/passwd'> & click"
+        assert d.title.text() == shown
         # 一覧のツールチップ（ツールチップは HTML らしい文字列をリッチテキストとして描く）
         m = w.library_view.model
         idx = next(m.index(r, COL["title"]) for r in range(m.rowCount()) if m.index(r, 0).data(PaperIdRole) == paper.id)
         tip = idx.data(Qt.ItemDataRole.ToolTipRole)
-        assert "&lt;b&gt;Bold&lt;/b&gt;" in tip and "<b>Bold</b>" not in tip
+        assert "&lt;img src=" in tip and "<img" not in tip
         # ゴミ箱の詳細
         w.library.trash(paper.id)
         w.library_view.refresh_paper(paper.id)
         w.library_view.sidebar.select_scope("trash")
         w.library_view.select_ids([paper.id])
-        assert d.trash_title.textFormat() == Qt.TextFormat.PlainText and d.trash_title.text() == HTML_TITLE
+        assert d.trash_title.textFormat() == Qt.TextFormat.PlainText and d.trash_title.text() == shown
         assert d.trash_authors.textFormat() == Qt.TextFormat.PlainText
         # バナー（論文のタイトルを含む知らせ）
         banner = w.findChild(Banner)

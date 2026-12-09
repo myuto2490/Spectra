@@ -6,6 +6,7 @@ import logging
 import re
 from collections import defaultdict
 from collections.abc import Callable
+from itertools import groupby
 
 import pymupdf
 
@@ -30,11 +31,14 @@ from .fonts import (
 from .models import (
     LINE_ART_CHAR,
     LINE_ART_FONT,
+    BlockDecision,
+    BlockKind,
     DocumentAnalysis,
     PageAnalysis,
     RestoreGlyph,
     SkipReason,
     Span,
+    TextBlock,
     erase_rect,
     inflate,
     rect_area,
@@ -42,7 +46,7 @@ from .models import (
     rect_union,
 )
 from .options import AnalysisOptions
-from .segment import build_segments
+from .segment import bold_label_left, build_segments
 
 ProgressFn = Callable[[int, int], None]
 log = logging.getLogger(__name__)
@@ -94,23 +98,18 @@ def _analyze(
     # 抽出・本文の推定は名前だけで判定し、ブロックの判定からは、文書の中での使われ方による判定も加える
     # 判定の根拠は文書全体から取る（ページの範囲を指定して訳すときも、範囲の外の本文を見て、範囲だけで
     # 解析したときに本文を数式と判定しないようにする）。範囲の外のページは、そのときだけ読む
-    lines = [[(s.font, s.text) for s in ln.spans] for b in all_blocks for ln in b.lines]
-    lines += _raw_lines(doc, [p for p in range(doc.page_count) if p not in pages])
+    # 範囲の外のページは一度だけ抽出し、フォントの判定と柱（繰り返す書名）の判定の根拠にする（範囲の外は訳さない）
+    outside = {p: extract_blocks(doc[p]) for p in range(doc.page_count) if p not in pages}
+    lines = [[(s.font, s.text) for s in ln.spans] for bl in (blocks, outside) for b in _flat(bl) for ln in b.lines]
     profile = build_font_profile(lines, body_font, uniform_widths=_uniform_widths_checker(doc, range(doc.page_count)))
     for name, reason in profile.reasons.items():
         log.debug("font %s: %s", name, reason)
     with font_profile(profile):
-        return _classify(doc, options, pages, blocks, body_size, body_font, progress, should_cancel)
+        return _classify(doc, options, pages, blocks, outside, body_size, body_font, progress, should_cancel)
 
 
-def _raw_lines(doc: pymupdf.Document, page_numbers: list[int]) -> list[list[tuple[str, str]]]:
-    """ページの行ごとのスパン（フォント名, 文字列）。解析しないページの、フォントの判定の根拠に使う。"""
-    return [
-        [(s["font"], s["text"]) for s in ln["spans"]]
-        for pno in page_numbers
-        for b in doc[pno].get_text("dict", flags=TEXT_FLAGS)["blocks"]
-        for ln in b.get("lines", ())
-    ]
+def _flat(blocks_by_page: dict[int, list]) -> list:
+    return [b for bl in blocks_by_page.values() for b in bl]
 
 
 def _uniform_widths_checker(doc: pymupdf.Document, pages: range) -> Callable[[str], bool]:
@@ -161,13 +160,14 @@ def _classify(
     options: AnalysisOptions,
     pages: range,
     blocks: dict[int, list],
+    outside: dict[int, list],
     body_size: float,
     body_font: str,
     progress: ProgressFn | None,
     should_cancel: Callable[[], bool] | None,
 ) -> DocumentAnalysis:
     classifier = DocumentClassifier(options, body_size, body_font)
-    classifier.running_headers = find_running_headers(blocks)
+    classifier.running_headers = find_running_headers(blocks, outside)
     analyses: list[PageAnalysis] = []
     for i, pno in enumerate(pages):
         if should_cancel and should_cancel():
@@ -176,6 +176,8 @@ def _classify(
         if progress:
             progress(i + 1, len(pages))
     for pa in analyses:
+        split_footnotes(pa)
+        split_label_rows(pa)
         drop_duplicate_layers(pa)
         mark_figure_and_table_text(pa, doc[pa.page])
         guard_overlaps(pa, doc[pa.page])
@@ -186,6 +188,79 @@ def _classify(
         body_font=body_font,
     )
     return DocumentAnalysis(pages=analyses, segments=segments, body_size=body_size)
+
+
+# 脚注の番号（上付きの数字・記号）。"1" "12" "*" "†" "‡" "§" "¶" "a"
+_FOOTNOTE_MARK = re.compile(r"^(\d{1,3}|[*†‡§¶‖#]{1,3}|[a-z])$")
+
+
+def split_footnotes(pa: PageAnalysis) -> None:
+    """1 つのブロックにまとめて抽出された複数の脚注を、行頭の番号ごとに別のブロックに分ける。
+
+    行頭の番号は、続く字より小さい（上付きの）数字・記号の 1 スパン。2 行目以降にそれがあれば、その行から新しい
+    脚注とする。脚注は段落の結合の対象外なので、分けたまま別の段落として訳す。
+    """
+    def starts(d: BlockDecision) -> list[int]:
+        if d.kind != BlockKind.FOOTNOTE:
+            return []
+        return [0] + [i for i, ln in enumerate(d.block.lines) if i and _starts_with_footnote_mark(ln)]
+
+    _split_blocks(pa, starts)
+
+
+def split_label_rows(pa: PageAnalysis) -> None:
+    """どの行も、太字の短いラベル（"JFT 1:" "JFT 2:" …）で同じ位置から始まるブロックを、行ごとの段落に分ける。
+
+    枠で囲んだ表の行が 1 つのブロックに抽出されると、行がつながって 1 つの訳になり、行頭が揃わず枠からはみ出す。
+    段落の途中の行が太字のラベルで始まることはない（折り返しの行はラベルで始まらない）ので、すべての行がラベルで
+    始まるときだけ分ける。
+    """
+
+    def starts(d: BlockDecision) -> list[int]:
+        lines = d.block.lines
+        if not d.translate or d.kind != BlockKind.BODY or len(lines) < 2:
+            return []
+        lefts = [bold_label_left(ln) for ln in lines]
+        if any(x is None for x in lefts) or max(lefts) - min(lefts) > 1.0:
+            return []
+        return list(range(len(lines)))
+
+    _split_blocks(pa, starts)
+
+
+def _split_blocks(pa: PageAnalysis, starts: Callable[[BlockDecision], list[int]]) -> None:
+    """starts が返す行の位置（先頭の 0 を含む）で、ブロックを別のブロック（同じ種類・判定）に分ける。"""
+    out: list[BlockDecision] = []
+    next_index = max((d.block.index for d in pa.decisions), default=-1) + 1
+    for d in pa.decisions:
+        out.append(d)
+        at = starts(d) if len(d.block.lines) >= 2 else []
+        if len(at) < 2:
+            continue
+        groups = [d.block.lines[a:b] for a, b in zip(at, at[1:] + [len(d.block.lines)])]
+        d.block.lines = groups[0]
+        d.block.bbox = _bbox_of_lines(groups[0])
+        for lines in groups[1:]:
+            block = TextBlock(page=d.block.page, index=next_index, bbox=_bbox_of_lines(lines), lines=lines)
+            next_index += 1
+            out.append(BlockDecision(block=block, kind=d.kind, skip=d.skip))
+    pa.decisions = out
+
+
+def _starts_with_footnote_mark(line) -> bool:
+    spans = [s for s in line.spans if s.text.strip()]
+    if len(spans) < 2 or not _FOOTNOTE_MARK.match(spans[0].text.strip()):
+        return False
+    return spans[0].size <= spans[1].size * 0.8
+
+
+def _bbox_of_lines(lines: list) -> tuple[float, float, float, float]:
+    return (
+        min(ln.bbox[0] for ln in lines),
+        min(ln.bbox[1] for ln in lines),
+        max(ln.bbox[2] for ln in lines),
+        max(ln.bbox[3] for ln in lines),
+    )
 
 
 _FRAGMENT_REASONS = (SkipReason.MATH, SkipReason.NO_WORDS, SkipReason.NUMERIC)
@@ -276,6 +351,7 @@ def mark_figure_and_table_text(pa: PageAnalysis, page: pymupdf.Page) -> None:
     """図・表として検出されなかった図表の中の文字を、訳さないことにする（訳す側に変えることはしない）。
 
     - 語と語の間に長い矢印・線が引かれた 1 行（"measurand ──→ measurement(s)" のような図の中のラベル）
+    - グラフの下端の目盛り線と位置が揃う数値の行と、その直下にまとまった軸名
     - "TABLE x" の見出しのすぐ下の横線と、同じ幅の下の横線に挟まれた、表の行（罫線の少ない表）
     - 表のすぐ上下に切り離された、表と同じ左端・同じ列の位置を持つ 1 行（表の最後の行など）
     """
@@ -286,16 +362,21 @@ def mark_figure_and_table_text(pa: PageAnalysis, page: pymupdf.Page) -> None:
     rules = [_hrule(d) for d in drawings]
     rules = [r for r in rules if r is not None]
     _mark_diagram_lines(pa, drawings)
+    _mark_plot_axes(pa, page, drawings)
     _mark_ruled_tables(pa, rules)
     _join_table_rows(pa)
 
 
 def _hrule(d: dict) -> tuple[float, float, float] | None:
-    """横線なら (左端, 右端, 高さの位置)。線（太さのある直線）と、細い塗りの四角を横線とみなす。"""
+    """横線なら (左端, 右端, 高さの位置)。線（太さのある直線）と、細い塗りの四角を横線とみなす。
+
+    細い四角を塗りと線の両方で描く（type "fs"）文書もある（AAS の論文の表の罫線）ので、塗りの四角と同じに扱う。
+    """
     x0, y0, x1, y1 = d["rect"]
     if x1 - x0 < 20:
         return None
-    if d.get("type") == "s" and y1 - y0 < 0.5 or d.get("type") == "f" and y1 - y0 < 1.5:
+    kind = d.get("type")
+    if kind == "s" and y1 - y0 < 0.5 or kind in ("f", "fs") and y1 - y0 < 1.5:
         return (x0, x1, (y0 + y1) / 2)
     return None
 
@@ -333,6 +414,80 @@ def _arrow_like(dr: dict) -> bool:
     x0, y0, x1, y1 = dr["rect"]
     kinds = {item[0] for item in dr.get("items", ())}
     return "f" in (dr.get("type") or "") and "l" in kinds and y1 - y0 >= 1.5
+
+
+_TICK_NUMBER = re.compile(r"[+−-]?(?:\d+(?:\.\d+)?|\.\d+)")
+
+
+def _mark_plot_axes(pa: PageAnalysis, page: pymupdf.Page, drawings: list[dict]) -> None:
+    if not pa.figure_rects:
+        return
+    # 図の下端と接する短い縦線を、目盛り線の候補にする。
+    strokes = []
+    for dr in drawings:
+        x0, y0, x1, y1 = dr["rect"]
+        if dr["type"] == "s" and x1 - x0 <= 0.5 and 0.5 <= y1 - y0 <= 8:
+            strokes.append(((x0 + x1) / 2, y0, y1))
+    ink = _InkFinder(page)
+    for d in pa.decisions:
+        if not d.translate or d.kind not in (BlockKind.BODY, BlockKind.HEADING) or len(d.block.lines) != 2:
+            continue
+        numbers, title = d.block.lines
+        spans = [s for s in numbers.spans if s.text.strip()]
+        if not spans or not all(_TICK_NUMBER.fullmatch(word) for s in spans for word in s.text.split()):
+            continue
+        size = max(s.size for s in spans)
+        label = title.text.strip()
+        if (
+            not 1 <= len(label.split()) <= 5
+            or label.endswith((".", ":", "?", "!"))
+            or not 0 < title.baseline - numbers.baseline <= size * 1.5
+        ):
+            continue
+        for left, _, right, bottom in pa.figure_rects:
+            if (
+                not -1 <= numbers.bbox[1] - bottom <= size * 0.6
+                or numbers.bbox[0] < left - size * 1.5
+                or numbers.bbox[2] > right + size * 1.5
+                or title.bbox[0] < left - size / 2
+                or title.bbox[2] > right + size / 2
+                or abs((title.bbox[0] + title.bbox[2] - left - right) / 2) > size
+            ):
+                continue
+            ticks = {x for x, y0, y1 in strokes if left - 1 <= x <= right + 1 and y0 - 0.5 <= bottom <= y1 + 0.5}
+            if len(ticks) >= 3 and _matches_plot_ticks(spans, ticks, ink):
+                d.skip = SkipReason.FIGURE
+                break
+
+
+def _matches_plot_ticks(spans: list[Span], ticks: set[float], ink: _InkFinder) -> bool:
+    def nearest(x: float) -> float:
+        return min(ticks, key=lambda tick: abs(tick - x))
+
+    matched = set()
+    for span in spans:
+        center = (span.bbox[0] + span.bbox[2]) / 2
+        tick = nearest(center)
+        if _TICK_NUMBER.fullmatch(span.text.strip()) and abs(tick - center) <= 1:
+            matches = {tick}
+        else:
+            # 間隔が狭いと複数の値が同じスパンにまとまり、値の間の空白も失われる。
+            # 個々の字形を最寄りの目盛りに割り当て、数値と目盛りの対応を確認する。
+            glyphs = sorted(ink.glyphs(span), key=lambda g: g[1][0])
+            matches = set()
+            for tick, glyph_group in groupby(glyphs, key=lambda g: nearest((g[1][0] + g[1][2]) / 2)):
+                group = list(glyph_group)
+                value = "".join(g[0] for g in group)
+                center = (group[0][1][0] + group[-1][1][2]) / 2
+                if not _TICK_NUMBER.fullmatch(value) or abs(tick - center) > 1:
+                    return False
+                matches.add(tick)
+            if len(matches) < 2:
+                return False
+        if matched & matches:
+            return False
+        matched.update(matches)
+    return len(matched) >= 3
 
 
 def _mark_ruled_tables(pa: PageAnalysis, rules: list[tuple[float, float, float]]) -> None:

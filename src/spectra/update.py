@@ -25,9 +25,11 @@ CHECK_INTERVAL = 24 * 60 * 60  # 起動時の確認は前回から 24 時間以�
 TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 MAX_BODY = 1_000_000  # 応答がこれより大きければ読まない（想定外の応答を避ける）
 
-_VERSION = re.compile(r"^v?(\d+(?:\.\d+){0,3})$")
-_LEADING = re.compile(r"^v?(\d+(?:\.\d+){0,3})")
-_RELEASE_PATH = re.compile(r"[A-Za-z0-9._/+-]*")
+# 数字は ASCII だけ、1 つの部分は 6 桁まで（全角数字や桁数の多すぎる値は読めない版として扱う）
+_VERSION = re.compile(r"v?([0-9]{1,6}(?:\.[0-9]{1,6}){0,3})", re.ASCII)
+_LEADING = re.compile(r"v?([0-9]{1,6}(?:\.[0-9]{1,6}){0,3})(?![0-9])", re.ASCII)
+# 開いてよいのは、リリースの一覧（RELEASES_URL）と、タグのページ（RELEASES_URL + "tag/<タグ>"）の 2 種類だけ
+_RELEASE_TAG = re.compile(r"tag/v?[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}(?:[-+][A-Za-z0-9.+-]{1,40})?", re.ASCII)
 
 
 class UpdateCheckError(SpectraError):
@@ -43,13 +45,13 @@ class UpdateInfo:
 
 def parse_version(text: str) -> tuple[int, ...] | None:
     """「0.4.0」「v0.4.0」を数字の組にする。0.4.0rc1 のような版や読めない文字列は None。"""
-    m = _VERSION.match(text.strip())
+    m = _VERSION.fullmatch(text.strip()) if isinstance(text, str) else None
     return tuple(int(p) for p in m.group(1).split(".")) if m else None
 
 
 def _current_tuple(current: str) -> tuple[int, ...] | None:
     """今の版は 0.4.0a1 のような版でも、先頭の数字の部分で比べる。"""
-    m = _LEADING.match(current.strip())
+    m = _LEADING.match(current.strip()) if isinstance(current, str) else None
     return tuple(int(p) for p in m.group(1).split(".")) if m else None
 
 
@@ -71,9 +73,9 @@ def is_release_url(url: object) -> bool:
     """開いてよい URL か。応答の URL をそのまま信じず、Spectra のリリースのページだけを許す。"""
     if not isinstance(url, str) or not url.startswith(RELEASES_URL):
         return False
-    # 続きは、リリースのページの URL に出てくる文字だけ（"../" で別のページへ出る形や、問い合わせ・空白は通さない）
+    # 続きは、空（一覧）か「tag/<版の形のタグ>」だけ。配布ファイルのパス・"../"・問い合わせ・空白は通さない
     rest = url[len(RELEASES_URL):]
-    return _RELEASE_PATH.fullmatch(rest) is not None and ".." not in rest
+    return rest == "" or (_RELEASE_TAG.fullmatch(rest) is not None and ".." not in rest)
 
 
 def is_due(last_checked: float, now: float | None = None) -> bool:
@@ -83,8 +85,20 @@ def is_due(last_checked: float, now: float | None = None) -> bool:
 
 
 def should_check_on_startup(update_check: str, last_checked: float, now: float | None = None) -> bool:
-    """起動時に問い合わせるか。update_check が "on"（"ask" は未回答、"off" はオフ）で、前回から 24 時間以上たっているときだけ。"""
+    """起動時に問い合わせるか。update_check が "on"（既定）で、前回から 24 時間以上たっているときだけ。"off" では通信しない。"""
     return update_check == "on" and is_due(last_checked, now)
+
+
+def remembered_update(version: str, url: str, skipped: str = "", current: str = __version__) -> UpdateInfo | None:
+    """前回の確認で見つけて覚えておいた版を、まだ知らせるべきなら UpdateInfo にする。
+
+    今の版より新しく（アップデートした後は知らせない）、「この版を通知しない」の版でなく、URL が Spectra のリリースのページのときだけ。
+    """
+    if not is_newer(version, current) or not is_release_url(url):
+        return None
+    if skipped and parse_version(skipped) == parse_version(version):
+        return None
+    return UpdateInfo(version=version.strip().lstrip("v"), url=url)
 
 
 def parse_release(data: object, current: str = __version__) -> UpdateInfo | None:
@@ -129,7 +143,7 @@ def fetch_latest(client: httpx.Client | None = None) -> object:
         raise UpdateCheckError("接続がタイムアウトしました。") from e
     except httpx.HTTPError as e:
         raise UpdateCheckError() from e
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:  # 深すぎる入れ子も、形式の違う応答として扱う
         raise UpdateCheckError("応答の形式が想定と違います。") from e
     finally:
         if owns:

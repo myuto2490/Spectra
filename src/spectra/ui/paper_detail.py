@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..library import Author, Metadata, Paper
+from ..library.markup import strip_markup
 from . import theme
 from .annotation_list import AnnotationList
 from .library_model import days_left, format_date, local_short, local_state, translation_status
@@ -655,7 +656,7 @@ class PaperDetail(QWidget):
         self.title.setText(p.display_title)
         self.info.set("authors", ", ".join(a.full() for a in md.authors), placeholder=True)
         self.info.set("year", str(md.year) if md.year else "", placeholder=True)
-        self.info.set("venue", md.venue, placeholder=True)
+        self.info.set("venue", p.display_venue, placeholder=True)
         self.info.set("volume", md.volume)
         self.info.set("issue", md.issue)
         self.info.set("pages", md.pages)
@@ -846,6 +847,9 @@ class MetadataDialog(QDialog):
             return format_authors(md.authors)
         if key == "year":
             return str(md.year) if md.year else ""
+        if key in ("title", "venue"):
+            # 書式のタグを含んだまま保存された値も、タグを除いて見せる（触らなければ、保存し直さない）
+            return strip_markup(getattr(md, key) or "")
         return str(getattr(md, key) or "")
 
     def result_metadata(self) -> tuple[Metadata, set[str]]:

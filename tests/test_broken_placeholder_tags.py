@@ -89,3 +89,21 @@ def test_frames_right_below_each_other_are_filled_in_order(fonts):
 def test_nothing_to_draw_keeps_the_original(fonts):
     r = layout(parse('<x id="9"/>', set()), {}, [_frame(0, 100.0, 148.0)], fonts)
     assert not r.fits and r.placed == []
+
+
+def _fraction():
+    from spectra.core.models import InlinePiece, InlineRun
+
+    num = InlinePiece("a", 0.7, 0.6, True, False, 0, True, dx_ratio=0.0)
+    den = InlinePiece("b", 0.7, -0.5, True, False, 0, True, dx_ratio=0.0)
+    return InlineRun((num, den), width_ratio=0.6)
+
+
+def test_the_size_is_chosen_from_all_frames_together(fonts):
+    """分数で行間を広げる段落が 2 ページにまたがる。1 つ目の枠に詰めて小さくせず、両方の枠を使って組む。"""
+    frames = [_frame(0, 700.0, 736.0), _frame(1, 100.0, 136.0)]
+    runs = {i: _fraction() for i in range(5)}
+    text = "".join(f'これは分数を含む訳文の一部である <x id="{i}"/> 。' for i in range(5))
+    r = layout(parse(text, set(runs)), runs, frames, fonts, text_scale=1.0)
+    assert r.fits and sorted({page for page, _ in r.used}) == [0, 1]
+    assert r.scale > 0.9

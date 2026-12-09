@@ -1011,7 +1011,8 @@ def _swap_in(root: Path, staging: Path) -> Path:
     aside = Path(tempfile.mkdtemp(dir=root, prefix=".before-restore-"))
     present = [n for n in DB_FILES if (root / n).exists()]
     try:
-        write_private_text(aside / RESTORE_MARKER, json.dumps({"moved": present}))
+        # 何かを移す前に、印をディスクまで書き終える（電源が落ちても「移した後なのに印が空」にならない）
+        write_atomic(aside / RESTORE_MARKER, json.dumps({"moved": present}).encode("utf-8"), durable=True)
         for name in present:
             os.replace(root / name, aside / name)
         for name in (DB_NAME, STATE_DB_NAME):
@@ -1076,7 +1077,8 @@ def _recover_interrupted_restore(root: Path) -> None:
 
     - 写しを確かめていた作業用のフォルダ（.restore-*）: 今の DB は触っていないので、消す。
     - 退避用のフォルダ（.before-restore-*）に印があれば、入れ替えの途中で止まった。退避した DB を戻す。
-      印が無ければ、入れ替えは済んでいた。library-backups/ に移す。
+      印が無く DB があれば、入れ替えは済んでいた。library-backups/ に移す。印も DB も無ければ（印を書く前に
+      止まった）、空のフォルダなので消す。
     """
     try:
         leftovers = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
@@ -1095,8 +1097,10 @@ def _recover_interrupted_restore(root: Path) -> None:
                         "前回、ライブラリを戻す途中で止まっていて、元のデータベースを戻せませんでした。",
                         hint=f"元のデータベースは {folder} に残っています。",
                     ) from e
-            else:
+            elif any((folder / n).exists() for n in DB_FILES):
                 _keep_before_restore(root, folder)
+            else:
+                shutil.rmtree(folder, ignore_errors=True)  # 何も移す前に止まった（空）。残す意味がない
 
 
 def _recover_migration_backup(root: Path) -> None:

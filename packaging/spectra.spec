@@ -12,6 +12,7 @@ ROOT = Path(SPECPATH).resolve().parent
 VERSION = re.search(r'__version__ = "([^"]+)"', (ROOT / "src/spectra/__init__.py").read_text(encoding="utf-8")).group(1)
 NUMERIC = re.match(r"(\d+)\.(\d+)\.(\d+)", VERSION).groups()
 ICONS = Path(SPECPATH) / "build"
+ASSETS = ROOT / "src/spectra/assets"
 APP_NAME = "Spectra"
 BUNDLE_ID = "io.github.myuto2490.spectra"
 
@@ -25,12 +26,29 @@ EXCLUDES = [
     "PySide6.QtPositioning", "PySide6.QtLocation", "PySide6.QtSensors", "PySide6.QtSerialPort",
     "PySide6.QtTextToSpeech", "PySide6.QtRemoteObjects", "PySide6.QtSql", "PySide6.QtTest",
     "PySide6.QtDesigner", "PySide6.QtHelp", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
+    # Pillow はアイコンを作るとき（make_icons.py）だけに使い、アプリでは使わない
+    "PIL",
+]
+
+# 同梱するライセンスの文書（Spectra の LICENSE と、他のソフトウェアのライセンスの全文）を、ビルドに使う環境から作る
+sys.path.insert(0, SPECPATH)
+from third_party_licenses import write as write_licenses  # noqa: E402
+
+LICENSES = write_licenses(Path(SPECPATH) / "build" / "licenses")
+
+# 素材は、使うファイルだけを入れる（フォルダごと入れると、テストで作られた __pycache__ と、その中のビルドした機械の
+# パスまで入る）。アイコンの SVG・フォントとそのライセンス・ライセンスの文書
+DATAS = [
+    (str(ASSETS / "*.svg"), "spectra/assets"),
+    (str(ASSETS / "fonts" / "*.otf"), "spectra/assets/fonts"),
+    (str(ASSETS / "fonts" / "OFL.txt"), "spectra/assets/fonts"),
+    (str(LICENSES / "*.txt"), "spectra/licenses"),
 ]
 
 a = Analysis(
     [str(Path(SPECPATH) / "launcher.py")],
     pathex=[str(ROOT / "src")],
-    datas=[(str(ROOT / "src/spectra/assets"), "spectra/assets")],
+    datas=DATAS,
     hiddenimports=["keyring.backends.macOS", "keyring.backends.Windows", "keyring.backends.SecretService"],
     excludes=EXCLUDES,
     noarchive=False,

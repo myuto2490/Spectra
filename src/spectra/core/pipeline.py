@@ -121,23 +121,25 @@ def unrotated(doc: pymupdf.Document):
 
 
 def untranslated_notice(left: list[Segment], partial_note: str = "") -> str:
-    """訳せずに原文のまま残った段落の注意。訳すべき英語が残ったときだけ出す。
+    """訳せずに原文のまま残った段落の注意。
 
-    - 訳す語の無い段落（記号・固有名詞・略語・URL・参考文献の行など。needs_translation が偽）は数えない。
-      原文のままで差し支えない
-    - 訳すべきものは、本文（文の段落）と、短い語句（見出し・題、図表の中の語など）に分けて数を伝える
+    - 途中で止まった（partial_note がある。無料枠の超過など）ときは、送ってもいない段落が残るので、
+      残ったものをすべて数え、必ず注意を出す
+    - 最後まで送れたときは、翻訳エンジンが英語のまま返した段落のうち、訳すべき英語（needs_translation）だけを数える。
+      記号・固有名詞・略語・URL・参考文献の行などは、原文のままで差し支えないので数えない
+    - 本文（文の段落）と、短い語句（見出し・題、図表の中の語など）に分けて数を伝える
     """
-    needed = [s for s in left if needs_translation(s.source)]
-    if not needed:
+    counted = left if partial_note else [s for s in left if needs_translation(s.source)]
+    if not counted:
         return ""
-    short = sum(1 for s in needed if s.kind in (BlockKind.HEADING, BlockKind.TITLE) or is_short_phrase(s.source))
-    prose = len(needed) - short
+    short = sum(1 for s in counted if s.kind in (BlockKind.HEADING, BlockKind.TITLE) or is_short_phrase(s.source))
+    prose = len(counted) - short
     if prose:
         note = partial_note or "一部の段落を翻訳できませんでした"
         extra = f"（ほかに、見出しや図表の語などの短い語句 {short} 個）" if short else ""
-        return f"{note}。訳すべき本文のうち {prose} 段落は、原文のままです{extra}。"
+        return f"{note}。本文の {prose} 段落が、訳されずに原文のまま残っています{extra}。"
     note = partial_note or "一部の語句を翻訳できませんでした"
-    return f"{note}。見出しや図表の語などの短い語句 {short} 個は、原文のままです。"
+    return f"{note}。見出しや図表の語などの短い語句 {short} 個が、訳されずに原文のまま残っています。"
 
 
 class TranslationJob:

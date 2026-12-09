@@ -366,10 +366,20 @@ class GeminiTranslator(Translator):
         return self._translate_batch(texts[:mid], budget, resending) + self._translate_batch(texts[mid:], budget, resending)
 
     def _insist(self, text: str) -> str | None:
-        """英語のまま返った 1 件を、強い指示（INSIST_RULE）で送り直す。訳されて返れば訳文、だめなら None。"""
+        """英語のまま返った 1 件を、強い指示（INSIST_RULE）で送り直す。訳されて返れば訳文、だめなら None。
+
+        この送り直しは「おまけ」なので、回数の上限・混雑・通信の失敗などでも例外を上に出さない（_resend と同じ扱い。
+        出すと、訳せていたバッチまで失敗になり、待ってから最初から送り直すことになる）。
+        """
         try:
             result = self._request([{"id": 0, "text": _unescape(text)}], insist=True)
         except _BlockedError:
+            return None
+        except (RateLimitError, ServiceError, NetworkError, ModelUnavailableError, QuotaExceededError,
+                httpx.TimeoutException, httpx.TransportError) as e:
+            if isinstance(e, QuotaExceededError) and self.key is not None and self.quota is not None:
+                self.quota.mark(self.key.id, self.model)
+            log.warning("gemini: gave up asking again firmly after %s", type(e).__name__)
             return None
         if result is None or len(result) != 1 or _rank(text, result[0]) == 0:
             return None

@@ -226,9 +226,9 @@ def check(
             got = _norm(pf.get_text("text", clip=clip, flags=TEXT_FLAGS))
             missing = want - got
             if missing and sum(missing.values()) > max(1, sum(want.values()) * 0.02):
-                report.issues.append(
-                    QAIssue(pno, "text", f"翻訳対象外の文字が失われました: {''.join(missing.elements())[:20]!r}")
-                )
+                # 失われた文字そのものは出さない（原文の一部がログに残るため）。数だけを知らせる
+                lost = sum(missing.values())
+                report.issues.append(QAIssue(pno, "text", f"翻訳対象外の文字が失われました（{lost} 文字）"))
 
         if not pixels:
             continue

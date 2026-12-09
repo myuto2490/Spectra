@@ -85,7 +85,20 @@ _RESPONSE_SCHEMA = {
 # 返ってきたタグの表記ゆれ（<x id='0'></x> など）も受け付ける
 # 受信時に残すタグ：保護要素 <x id="N"/> と太字 <b> </b>
 _KEEP = re.compile(_TAG.pattern + r"|<(/?)b\s*>", re.IGNORECASE)
+# 応答の本文の上限（展開後のバイト数）。出力の上限 32768 トークンの訳文でも、数百 KB に収まる
+MAX_RESPONSE_BYTES = 8_000_000
 _BLOCKED = {"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "OTHER", "LANGUAGE"}
+# ログに出してよい finishReason（API の列挙値）。これ以外の値は、外部の文字列なので "unknown" として出す
+_FINISH_REASONS = _BLOCKED | {"STOP", "MAX_TOKENS", "FINISH_REASON_UNSPECIFIED", "MALFORMED_FUNCTION_CALL"}
+
+
+def _as_dict(value: object) -> dict:
+    """応答の入れ子の値。辞書でなければ（None・リスト・文字列など）空の辞書とみなす。"""
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: object) -> list:
+    return value if isinstance(value, list) else []
 
 
 def system_prompt(options: TranslateOptions) -> str:
@@ -398,6 +411,17 @@ class GeminiTranslator(Translator):
             self.model, sum(len(t) for t in texts),
         )
 
+    def _post(self, url: str, body: dict) -> httpx.Response:
+        """POST して、本文を MAX_RESPONSE_BYTES（展開後）までだけ読んだ応答を返す。超えたら ServiceError。"""
+        with self.client.stream("POST", url, headers=self._headers(), json=body) as r:
+            data = bytearray()
+            for chunk in r.iter_bytes():
+                data += chunk
+                if len(data) > MAX_RESPONSE_BYTES:
+                    raise ServiceError("Gemini の応答が大きすぎます")
+            headers = {"content-type": r.headers.get("content-type", "")}
+            return httpx.Response(r.status_code, headers=headers, content=bytes(data), request=r.request)
+
     def _request(self, items: list[dict]) -> list[str | None] | None:
         config: dict = {
             "responseMimeType": "application/json",
@@ -414,7 +438,7 @@ class GeminiTranslator(Translator):
             "generationConfig": config,
         }
         url = f"{API_BASE}/models/{self.model}:generateContent"
-        r = self.client.post(url, headers=self._headers(), json=body)
+        r = self._post(url, body)
         if r.status_code == 400 and "thinkingConfig" in config and "thinking" in r.text.lower():
             # その思考レベルに対応していないモデルは、次のレベル（最後は指定なし）で送り直す
             self._thinking_index[self.model] = idx + 1
@@ -430,19 +454,24 @@ class GeminiTranslator(Translator):
 
     @staticmethod
     def _parse(data: dict, expected: int) -> list[str | None] | None:
-        if data.get("promptFeedback", {}).get("blockReason"):
+        # 入れ子の型は想定しない（null・リスト・文字列が来ても、崩れた応答として扱う）
+        data = _as_dict(data)
+        if _as_dict(data.get("promptFeedback")).get("blockReason"):
             raise _BlockedError
-        candidates = data.get("candidates") or []
+        candidates = _as_list(data.get("candidates"))
         if not candidates:
             raise _BlockedError
-        cand = candidates[0]
-        if cand.get("finishReason") in _BLOCKED:
+        cand = _as_dict(candidates[0])
+        finish = cand.get("finishReason")
+        finish = finish if isinstance(finish, str) and finish in _FINISH_REASONS else ("unknown" if finish else "none")
+        if finish in _BLOCKED:
             raise _BlockedError
-        text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []) if not p.get("thought"))
+        parts = [_as_dict(p) for p in _as_list(_as_dict(cand.get("content")).get("parts"))]
+        text = "".join(p["text"] for p in parts if isinstance(p.get("text"), str) and not p.get("thought"))
         try:
             arr = json.loads(text)
-        except ValueError:
-            log.warning("gemini: response is not valid JSON (finishReason=%s)", cand.get("finishReason"))
+        except (ValueError, RecursionError):
+            log.warning("gemini: response is not valid JSON (finishReason=%s)", finish)
             return None
         if not isinstance(arr, list):
             return None
@@ -466,26 +495,30 @@ class GeminiTranslator(Translator):
     def _raise_for_status(r: httpx.Response) -> None:
         if r.status_code < 400:
             return
+        # エラーの本文は、分類（キーが正しくない・1 日の上限など）にだけ使う。外部の自由記述（message）は、
+        # ログ・例外・画面に出さない
         status, message, reasons, retry_after, per_day = "", "", set(), None, False
-        with contextlib.suppress(ValueError, AttributeError, TypeError):
-            err = r.json().get("error", {})
-            status, message = err.get("status", ""), err.get("message", "")
-            for d in err.get("details", []) or []:
-                if d.get("reason"):
+        with contextlib.suppress(ValueError, AttributeError, TypeError, RecursionError):
+            err = _as_dict(_as_dict(r.json()).get("error"))
+            status = err.get("status") if isinstance(err.get("status"), str) else ""
+            message = err.get("message") if isinstance(err.get("message"), str) else ""
+            for d in map(_as_dict, _as_list(err.get("details"))):
+                if isinstance(d.get("reason"), str):
                     reasons.add(d["reason"])
                 if d.get("retryDelay"):
-                    delay = float(str(d["retryDelay"]).rstrip("s") or 0)
+                    delay = float(str(d["retryDelay"])[:32].rstrip("s") or 0)
                     retry_after = delay if math.isfinite(delay) and delay > 0 else None
-                for v in d.get("violations", []) or []:
-                    if "perday" in (v.get("quotaId", "") + v.get("quotaMetric", "")).lower():
+                for v in map(_as_dict, _as_list(d.get("violations"))):
+                    quota = f"{v.get('quotaId', '')}{v.get('quotaMetric', '')}"
+                    if "perday" in quota.lower():
                         per_day = True
         low = message.lower()
         if "API_KEY_INVALID" in reasons or "api key not valid" in low or r.status_code == 401:
             raise AuthenticationError(hint="Google AI Studio で発行した API キーを確認してください。")
         if r.status_code == 403:
-            raise AuthenticationError(message or "アクセスが拒否されました。", hint="API キーの制限や、Gemini API が使える地域かを確認してください。")
+            raise AuthenticationError("アクセスが拒否されました。", hint="API キーの制限や、Gemini API が使える地域かを確認してください。")
         if r.status_code == 404:
-            raise ModelUnavailableError(message, hint="設定で別のモデルを選んでください。")
+            raise ModelUnavailableError("モデルが見つかりません（HTTP 404）。", hint="設定で別のモデルを選んでください。")
         if r.status_code == 429 or status == "RESOURCE_EXHAUSTED":
             if per_day or "per day" in low:
                 raise QuotaExceededError()
@@ -494,7 +527,7 @@ class GeminiTranslator(Translator):
             raise err
         if r.status_code >= 500:
             raise ServiceError(f"HTTP {r.status_code}（Gemini が混み合っています）")
-        raise TranslatorError(f"Gemini がリクエストを拒否しました（HTTP {r.status_code}）{': ' + message if message else ''}")
+        raise TranslatorError(f"Gemini がリクエストを拒否しました（HTTP {r.status_code}）")
 
 
 def _unusable(source: str, translated: str | None) -> bool:

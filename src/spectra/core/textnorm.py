@@ -40,6 +40,8 @@ _NOT_WORDS = re.compile(
     r"|\bcorresponding authors?\b",
     re.IGNORECASE,
 )
+# 保護要素で途切れた URL（"https:<x id="0"/>orcid.org<x id="1"/>0000-…"。"//" や "/" が数式として保護される）
+_URL_WITH_TAGS = re.compile(r"(?:https?:|www\.)(?:<[^>]*>|[^\s<>])*", re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-z]+")
 _ENGLISH_WORD = re.compile(r"\b[a-z]{3,}\b")
 # 数式によく出る、小文字の関数名・略号（英語の文の語としては数えない）
@@ -97,6 +99,11 @@ def looks_like_references(source: str) -> bool:
     return not (words & _FIRST_PERSON) and len(words & _SENTENCE_WORDS) < 2
 
 
+def _words_part(source: str) -> str:
+    """訳す語を数える部分：URL（保護要素で途切れたものも）・DOI・メールアドレス・定型句・タグを除いた文字列。"""
+    return _NOT_WORDS.sub(" ", _TAG.sub(" ", _URL_WITH_TAGS.sub(" ", source)))
+
+
 def needs_translation(source: str) -> bool:
     """原文に、訳すべき英語の文（または見出し）が含まれるか。
 
@@ -109,7 +116,7 @@ def needs_translation(source: str) -> bool:
     """
     if looks_like_references(source):
         return False
-    text = _NOT_WORDS.sub(" ", _TAG.sub(" ", source))
+    text = _words_part(source)
     prose = [w for w in _ENGLISH_WORD.findall(text) if w not in _MATH_WORDS]
     if len(prose) < 3:
         return False
@@ -128,7 +135,7 @@ def has_words(source: str) -> bool:
     数式の語（min, cos など）と、すべて大文字の略語（DOI, NASA など）は数えない。
     "Introduction" や "2. Related Work" のような見出しは語があるので True。
     """
-    text = _NOT_WORDS.sub(" ", _TAG.sub(" ", source))
+    text = _words_part(source)
     return any(w.lower() not in _MATH_WORDS and not w.isupper() for w in _ANY_WORD.findall(text))
 
 

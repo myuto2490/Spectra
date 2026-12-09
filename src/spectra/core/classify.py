@@ -19,6 +19,7 @@ from .extract import (
     find_figure_rects,
     find_table_rects,
     read_drawings,
+    starts_with_bullet,
 )
 from .fonts import (
     base_name,
@@ -1008,7 +1009,8 @@ class DocumentClassifier:
         ):
             return SkipReason.TABLE
 
-        sentence = _short_sentence(b, st)
+        # 箇条書きの項目（"• overconstrained m > n"）は、英単語があれば式ではない
+        sentence = _short_sentence(b, st) or (starts_with_bullet(st.text) and _has_lowercase_prose(st.text))
         if not sentence and st.chars and st.math_chars / st.chars > 0.5:
             return SkipReason.MATH
         if not sentence and _looks_like_equation(b, st):

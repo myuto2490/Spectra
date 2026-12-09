@@ -7,6 +7,7 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, replace
 
+from .extract import starts_with_bullet
 from .fonts import (
     base_name,
     decode_symbol_font,
@@ -204,7 +205,7 @@ def _pieces_for_line(line: Line, base_size: float, body_font: str, has_math: boo
         while j >= 0 and not pieces[j].protected and _italic_word(pieces[j]):
             pieces[j].protected = True
             j -= 1
-    return _extend_formulas(pieces)
+    return _release_open_brackets(_extend_formulas(pieces))
 
 
 def _protect_scripts(pieces: list[_Piece]) -> None:
@@ -353,6 +354,28 @@ def _extend_formulas(pieces: list[_Piece]) -> list[_Piece]:
                 continue
             changed = True
             break
+    return pieces
+
+
+def _release_open_brackets(pieces: list[_Piece]) -> list[_Piece]:
+    """式に取り込んだ開き括弧だけの要素（"K [= G in this case]" の "["）を、閉じ括弧が式の外にあるなら本文に戻す。
+
+    "[" と "=" が 1 つの式になり "]" が本文に残ると、訳文で括弧の対応が崩れる（"]" が消える・離れる）。
+    閉じ括弧が同じ行の本文にあるときだけ戻す（"(θ, φ)" のように式の中で閉じる括弧はそのまま）。
+    """
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    for i, p in enumerate(pieces):
+        t = p.text.strip()
+        if not (p.protected and t in pairs) or is_math_font(p.span.font):
+            continue
+        close = pairs[t]
+        depth, j = 1, i + 1
+        # 同じ式（保護した要素と間の空白）の中で閉じるか
+        while j < len(pieces) and depth > 0 and (pieces[j].protected or not pieces[j].text.strip()):
+            depth += pieces[j].text.count(t) - pieces[j].text.count(close)
+            j += 1
+        if depth > 0 and any(close in q.text for q in pieces[j:] if not q.protected):
+            p.protected = False
     return pieces
 
 
@@ -581,6 +604,8 @@ def _continues(prev: _Unit, nxt: _Unit) -> bool:
         return False
     if _SENTENCE_END.search(prev.markup):
         return False
+    if nxt.decision.block.lines and starts_with_bullet(nxt.decision.block.lines[0].text):
+        return False  # 箇条書きの次の項目
     # 記号表の項目（記号で始まる 1 行）どうし。段の最後の項目と次の段の最初の項目は別の項目
     one_line = all(u.region.rect[3] - u.region.rect[1] <= u.region.style.size * 2 for u in (prev, nxt))
     if one_line and prev.markup.startswith("<x") and nxt.markup.startswith("<x"):

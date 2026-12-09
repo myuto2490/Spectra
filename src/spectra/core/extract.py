@@ -205,9 +205,20 @@ def _math_on_last_line(a: TextBlock, b: TextBlock) -> bool:
     return beside and within
 
 
+# 箇条書きの項目の先頭の記号（"• well-posed m = n"）
+_BULLET = re.compile(r"^\s*[•◦▪▫‣●○■□∙]\s")
+
+
+def starts_with_bullet(text: str) -> bool:
+    """箇条書きの記号で始まる行・段落か。"""
+    return bool(_BULLET.match(text))
+
+
 def _continues_paragraph(a: TextBlock, b: TextBlock) -> bool:
     if _is_rotated(a) or _is_rotated(b):
         return False
+    if starts_with_bullet(b.lines[0].text):
+        return False  # 箇条書きの次の項目
     size_a, size_b = _line_size(a.lines[-1]), _line_size(b.lines[0])
     if abs(size_a - size_b) > max(0.6, size_a * 0.06):
         return False

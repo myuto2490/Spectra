@@ -20,7 +20,7 @@ from typing import ClassVar
 
 import httpx
 
-from ..core.markup import placeholder, placeholders_match
+from ..core.markup import _TAG, placeholder, placeholders_match
 from ..core.options import Formality, TranslateOptions
 from ..core.textnorm import is_degenerate, looks_untranslated, needs_translation
 from .base import Translator, Usage
@@ -83,7 +83,6 @@ _RESPONSE_SCHEMA = {
     },
 }
 # 返ってきたタグの表記ゆれ（<x id='0'></x> など）も受け付ける
-_TAG = re.compile(r"""<x\s+id\s*=\s*["']?(\d+)["']?\s*/?>(?:\s*</x>)?""", re.IGNORECASE)
 # 受信時に残すタグ：保護要素 <x id="N"/> と太字 <b> </b>
 _KEEP = re.compile(_TAG.pattern + r"|<(/?)b\s*>", re.IGNORECASE)
 _BLOCKED = {"SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "OTHER", "LANGUAGE"}

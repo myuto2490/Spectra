@@ -79,6 +79,18 @@ _REF_LOCATOR = re.compile(
     r"\bdoi:|\b10\.\d{4,}/|,\s[A-Z]?\d{1,4}(?:\(\d+\))?,\s[A-Z]?\d{1,6}[–-][A-Z]?\d{1,6}(?![\w–-])(?!\s?[a-zµμ°])",
     re.IGNORECASE,
 )
+# 医学誌（PLOS など）の著者名「姓 頭文字」（"Ioannidis JP," "Senn SJ (2001)"）と、「et al.」
+_REF_AUTHOR_INITIALS = re.compile(r"\b[A-Z][^\W\d_]+(?:-[A-Z][^\W\d_]+)?\s[A-Z]{1,3}(?=,|\s\()|\bet al\.")
+# 誌名の略記（"Phys. Rev." "Nat. Phys." "Ann. Stat." "Phys. Rev. A"）
+_REF_JOURNAL = re.compile(r"\b[A-Z][a-z]{0,7}\.\s(?:[A-Z][a-z]{0,8}\.|[A-Z]\b)")
+# 物理誌・Nature の形「誌名 巻, ページ (年)」。太字の巻は保護要素になる（"Nat. Phys. <x id="0"/>, 595 (2018)"）
+_REF_LOCATOR_YEAR = re.compile(
+    r"(?:<x id=\"\d+\"/>|\b\d{1,4}),?\s[A-Z]?\d{1,6}(?:[–-][A-Z]?\d{1,6})?(?:\([A-Z]\))?\s\((?:19|20)\d{2}\)"
+)
+# 「巻: 始–終ページ」（"Lancet 361: 865–872" "Neural Computation, 18:1527–1554"）
+_REF_LOCATOR_COLON = re.compile(r"\b\d{1,4}(?:\(\d{1,4}\))?:\s?[A-Z]?\d{1,6}[–-][A-Z]?\d{1,6}\b")
+# 項目の頭の番号（"19. "）
+_REF_NUMBER = re.compile(r"^\s*\d{1,3}\.\s")
 # 文らしさ：本文に出て、参考文献の書名にはほとんど出ない語。
 # 1 人称・謝辞の語が 1 つでも、時制のある動詞・関係詞などが 2 種類以上あれば、参考文献とみなさない
 _FIRST_PERSON = frozenset({"we", "our", "us", "thank", "thanks"})
@@ -95,16 +107,44 @@ def looks_like_references(source: str) -> bool:
     文は当てはまらない。
     """
     text = _TAG.sub(" ", source)
-    authors = len(_REF_AUTHOR.findall(text)) + len(_REF_AUTHOR_FIRST.findall(text))
-    if authors < 2 or not _REF_YEAR.search(text) or not _REF_LOCATOR.search(text):
+    if not _REF_YEAR.search(text) or not (_reference_locator(source, text) or _starts_with_authors(text)):
         return False
     words = {w.lower() for w in _WORD.findall(_NOT_WORDS.sub(" ", text))}
     return not (words & _FIRST_PERSON) and len(words & _SENTENCE_WORDS) < 2
 
 
+def _authors(text: str) -> list[re.Match]:
+    found = [*_REF_AUTHOR.finditer(text), *_REF_AUTHOR_FIRST.finditer(text), *_REF_AUTHOR_INITIALS.finditer(text)]
+    return sorted(found, key=lambda m: m.start())
+
+
+def _reference_locator(source: str, text: str) -> bool:
+    """著者名と、誌名のあとの巻・ページ（か DOI）がそろうか。
+
+    途中で切れた項目（前の項目の書名の続きから始まる段落）は著者名が 1 つしか無いことがあるので、
+    「誌名の略記 巻, ページ (年)」の形があれば、著者名の数は問わない。
+    """
+    if _REF_LOCATOR_YEAR.search(source) and _REF_JOURNAL.search(text):
+        return True
+    if not (_REF_LOCATOR.search(text) or _REF_LOCATOR_YEAR.search(source) or _REF_LOCATOR_COLON.search(text)):
+        return False
+    return len(_authors(text)) >= 2
+
+
+def _starts_with_authors(text: str) -> bool:
+    """段落が著者名の並び（3 人以上）で始まるか（"LeCun, Y., Boser, B., and Jackel, L. D. 書名. In CVPR, 2012."）。"""
+    head = _REF_NUMBER.sub("", text.lstrip(), count=1)[:160]
+    found = _authors(head)
+    return len(found) >= 3 and found[0].start() == 0
+
+
 def _words_part(source: str) -> str:
     """訳す語を数える部分：URL（保護要素で途切れたものも）・DOI・メールアドレス・定型句・タグを除いた文字列。"""
     return _NOT_WORDS.sub(" ", _TAG.sub(" ", _EMAIL_WITH_TAGS.sub(" ", _URL_WITH_TAGS.sub(" ", source))))
+
+
+# 擬似コード・プログラムの行（"endif endfor"、行頭の "// コメント"）。訳さずにそのまま残してよい
+_PSEUDOCODE = re.compile(r"\bend(?:for|if|while)\b|^\s*//")
 
 
 def needs_translation(source: str) -> bool:
@@ -117,7 +157,7 @@ def needs_translation(source: str) -> bool:
     当てはまらないもの：DOI や URL だけの行、所属とメールアドレス、著作権表示、ORCID、数式の切れ端、
     固有名詞だけの見出しなど。翻訳エンジンが原文のまま返しても、訳せなかったことにはしない。
     """
-    if looks_like_references(source):
+    if looks_like_references(source) or _PSEUDOCODE.search(source):
         return False
     text = _words_part(source)
     prose = [w for w in _ENGLISH_WORD.findall(text) if w not in _MATH_WORDS]
@@ -131,6 +171,14 @@ def needs_translation(source: str) -> bool:
     if sum(1 for w in words if w[0].islower()) / len(words) >= 0.4:
         return True
     return len({w.lower() for w in words} & _FUNCTION_WORDS) >= 4
+
+
+SHORT_PHRASE_WORDS = 6
+
+
+def is_short_phrase(source: str) -> bool:
+    """語が SHORT_PHRASE_WORDS 個に満たない短い語句か（見出し・図表の中の語・記号の説明など。文の段落ではない）。"""
+    return len([w for w in _WORD.findall(_words_part(source)) if len(w) > 1]) < SHORT_PHRASE_WORDS
 
 
 _ANY_WORD = re.compile(r"[A-Za-z]{3,}")

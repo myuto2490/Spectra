@@ -115,8 +115,9 @@ def test_inline_run_kept_whole_with_positions(fonts):
 
 
 def test_empty_translation(fonts):
+    # 描くものが無い訳は、収まらないとして原文を残す（原文を消して何も描かない、空白の段落にしない）
     r = layout([], {}, [frame(0, 0, 100, 100)], fonts)
-    assert r.fits and r.placed == []
+    assert not r.fits and r.placed == []
 
 
 def test_bold_tokens_use_bold_fonts(fonts):

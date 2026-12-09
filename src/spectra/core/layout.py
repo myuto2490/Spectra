@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from .fontbook import FontBook, FontRole
@@ -487,7 +487,12 @@ def _leading_fits(frames: list[Frame], slots: list[tuple[int, float]], leading: 
 
 def _trial(atoms: list[Atom], frames: list[Frame], style: TextStyle, size: float, pitch: float, fonts: FontBook) -> _Trial:
     indent = style.first_indent * (size / style.size) if style.size else 0.0
-    slots = _line_slots(frames, size, pitch, indent)
+    return _trial_in(atoms, frames, _line_slots(frames, size, pitch, indent), size, pitch, fonts)
+
+
+def _trial_in(
+    atoms: list[Atom], frames: list[Frame], slots: list[tuple[int, float]], size: float, pitch: float, fonts: FontBook
+) -> _Trial:
     widths_em = [w / size for _, w in slots]
     last_width = (frames[-1].rect[2] - frames[-1].rect[0]) / size
     lines = break_lines(atoms, widths_em, fonts, last_width)
@@ -518,7 +523,8 @@ def layout(
     style = frames[0].style
     atoms = build_atoms(tokens, runs, fonts, style.bold, transplant)
     if not atoms:
-        return LayoutResult([], 1.0, True, 0)
+        # 描くものが無い（訳が空になった）。原文を消して何も描かないことにならないよう、収まらないとして原文を残す
+        return LayoutResult([], 1.0, False, 0)
 
     base_size = style.size * text_scale
     # 行送りは原文を基準に、和文として最低限の行間（1.15 倍）を確保する
@@ -547,9 +553,100 @@ def layout(
         else:
             best, scale = low_trial, lo
 
+    if best.fits and len(frames) > 1:
+        spread = _spread(atoms, frames, best, fonts)
+        if spread is not None:
+            best = spread
+        elif _leaves_blank(best, frames):
+            # 訳文の行が入らない、数行分の枠が残る（その枠の原文は消えて空白になる）。収まらないとして原文を残す
+            best = replace(best, fits=False)
     placed, used, placed_runs = _place(best, frames, style)
     line_height = best.size * (ASCENT + DESCENT)
     return LayoutResult(placed, scale * text_scale, best.fits, len(best.lines), used, placed_runs, line_height)
+
+
+def _spread(atoms: list[Atom], frames: list[Frame], trial: _Trial, fonts: FontBook) -> _Trial | None:
+    """どの枠にも訳文の行が 1 行以上入るように、行を枠の行数に比例して振り分ける。
+
+    行は枠に順に詰めるので、訳文が原文より短いと、後ろの枠（次のページ・次の段に続く段落の続き）に 1 行も
+    入らない。その枠の原文は消すので、そこが空白になる。後ろの枠が空くときだけ、各枠に使う行数を枠の
+    行数に比例させて組み直す。どう振り分けても空く枠が残るなら None。
+    """
+    part = _frame_groups(frames, trial.size)
+    used = {part[trial.slots[i][0]] for i in range(min(len(trial.lines), len(trial.slots)))}
+    groups: dict[int, list[tuple[int, float]]] = {}
+    for slot in trial.slots:
+        groups.setdefault(part[slot[0]], []).append(slot)  # 1 行も入らない細い枠（行の切れ端）は含まれない
+    if used >= set(groups):
+        return trial
+    order = sorted(groups)
+    caps = [len(groups[fi]) for fi in order]
+    for total in range(max(len(trial.lines), len(order)), sum(caps) + 1):
+        for later in (False, True):
+            alloc = _allocate(total, caps, later)
+            slots = [slot for k, fi in enumerate(order) for slot in groups[fi][: alloc[k]]]
+            t = _trial_in(atoms, frames, slots, trial.size, trial.pitch, fonts)
+            if t.fits and len(t.lines) > len(slots) - alloc[-1]:
+                return t
+    return None
+
+
+def _frame_groups(frames: list[Frame], size: float) -> list[int]:
+    """枠をまとまりに分ける（枠ごとのまとまりの番号）。すぐ下に続く同じ段の枠は、前の枠と同じまとまり。
+
+    同じまとまりの後ろの枠が空いても、段落の下が空くだけで目立たない。ページ・段が変わる枠や、離れた枠は
+    別のまとまりで、そこが空くと、原文を消した跡が空白として残る。
+    """
+    out: list[int] = []
+    for i, fr in enumerate(frames):
+        if i == 0:
+            out.append(0)
+            continue
+        prev = frames[i - 1].rect
+        r = fr.rect
+        overlap = min(prev[2], r[2]) - max(prev[0], r[0])
+        below = fr.page == frames[i - 1].page and -size <= r[1] - prev[3] <= size * 1.5
+        same = below and overlap > min(prev[2] - prev[0], r[2] - r[0]) * 0.5
+        out.append(out[-1] if same else out[-1] + 1)
+    return out
+
+
+def _leaves_blank(trial: _Trial, frames: list[Frame]) -> bool:
+    """訳文の行が入らないまとまりに、2 行以上・8 字幅以上の大きさのものがあるか（目に見える空白になる）。
+
+    次のページに 1 語だけ続く細い枠や、行の切れ端の枠は、空いても目立たないので数えない。
+    """
+    part = _frame_groups(frames, trial.size)
+    used = {part[trial.slots[i][0]] for i in range(min(len(trial.lines), len(trial.slots)))}
+    caps: dict[int, int] = {}
+    width: dict[int, float] = {}
+    for fi, _ in trial.slots:
+        caps[part[fi]] = caps.get(part[fi], 0) + 1
+        width[part[fi]] = max(width.get(part[fi], 0.0), frames[fi].rect[2] - frames[fi].rect[0])
+    return any(g not in used and caps[g] >= 2 and width[g] >= trial.size * 8 for g in caps)
+
+
+def _allocate(total: int, caps: list[int], later: bool = False) -> list[int]:
+    """total 行を、各枠の行数 caps に比例して（どの枠にも 1 行以上、caps 以下で）振り分ける。
+
+    later: 割り切れない分を、後ろの枠から先に足す（前の枠を広く使うと、後ろの枠が空くことがあるため）。
+    """
+    whole = sum(caps)
+    shares = [total * c / whole for c in caps]
+    alloc = [min(c, max(1, int(x))) for c, x in zip(caps, shares)]
+    order = sorted(range(len(caps)), key=lambda i: (shares[i] - int(shares[i]), i if later else -i), reverse=True)
+    while sum(alloc) < total:
+        grown = False
+        for i in order:
+            if sum(alloc) < total and alloc[i] < caps[i]:
+                alloc[i] += 1
+                grown = True
+        if not grown:
+            break
+    while sum(alloc) > total:
+        i = max(range(len(caps)), key=lambda k: (alloc[k], -k if later else k))
+        alloc[i] -= 1
+    return alloc
 
 
 def _place(

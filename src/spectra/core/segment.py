@@ -121,9 +121,10 @@ def _detect_align(block: TextBlock, kind: BlockKind, page_width: float, size: fl
         # タイトルは両端揃えにしない。原文でページの中央に置かれていれば、幅や行数によらず中央揃え
         return Align.CENTER if abs(center - page_width / 2) < page_width * 0.03 else Align.LEFT
     if len(lines) == 1:
-        # ページ中央に置かれ、左余白より内側から始まる 1 行は中央揃え（タイトル・見出し・短いキャプション）
+        # ページ中央に置かれ、左余白より内側から始まる 1 行は中央揃え（タイトル・見出し・短いキャプション）。
+        # 本文の、太字のラベルで始まる 1 行（表の行 "JFT 1: …"）は、中央にあっても左揃え（行頭を揃える）
         centered = abs(center - page_width / 2) < page_width * 0.03 and x0 > page_width * 0.12
-        if centered:
+        if centered and not (kind == BlockKind.BODY and bold_label_left(lines[0]) is not None):
             return Align.CENTER
         return Align.LEFT
     centers = [(ln.bbox[0] + ln.bbox[2]) / 2 for ln in lines]
@@ -134,6 +135,20 @@ def _detect_align(block: TextBlock, kind: BlockKind, page_width: float, size: fl
     if len(rights) >= 1 and max(rights) - min(rights) < size * 0.8:
         return Align.JUSTIFY
     return Align.LEFT
+
+
+def bold_label_left(line: Line) -> float | None:
+    """行が太字の短いラベル（":" で終わる。"JFT 1:" など）で始まり、続きが太字でなければ、ラベルの左端。"""
+    spans = [s for s in line.spans if s.text.strip()]
+    label = []
+    for s in spans:
+        if not s.is_bold:
+            break
+        label.append(s)
+    text = "".join(s.text for s in label).strip()
+    if not label or len(label) == len(spans) or not text.endswith(":") or len(text) > 25:
+        return None
+    return label[0].bbox[0]
 
 
 # ---- 保護対象の検出 ---------------------------------------------------------

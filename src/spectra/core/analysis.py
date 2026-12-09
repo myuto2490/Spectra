@@ -31,12 +31,14 @@ from .fonts import (
 from .models import (
     LINE_ART_CHAR,
     LINE_ART_FONT,
+    BlockDecision,
     BlockKind,
     DocumentAnalysis,
     PageAnalysis,
     RestoreGlyph,
     SkipReason,
     Span,
+    TextBlock,
     erase_rect,
     inflate,
     rect_area,
@@ -44,7 +46,7 @@ from .models import (
     rect_union,
 )
 from .options import AnalysisOptions
-from .segment import build_segments
+from .segment import bold_label_left, build_segments
 
 ProgressFn = Callable[[int, int], None]
 log = logging.getLogger(__name__)
@@ -174,6 +176,8 @@ def _classify(
         if progress:
             progress(i + 1, len(pages))
     for pa in analyses:
+        split_footnotes(pa)
+        split_label_rows(pa)
         drop_duplicate_layers(pa)
         mark_figure_and_table_text(pa, doc[pa.page])
         guard_overlaps(pa, doc[pa.page])
@@ -184,6 +188,79 @@ def _classify(
         body_font=body_font,
     )
     return DocumentAnalysis(pages=analyses, segments=segments, body_size=body_size)
+
+
+# 脚注の番号（上付きの数字・記号）。"1" "12" "*" "†" "‡" "§" "¶" "a"
+_FOOTNOTE_MARK = re.compile(r"^(\d{1,3}|[*†‡§¶‖#]{1,3}|[a-z])$")
+
+
+def split_footnotes(pa: PageAnalysis) -> None:
+    """1 つのブロックにまとめて抽出された複数の脚注を、行頭の番号ごとに別のブロックに分ける。
+
+    行頭の番号は、続く字より小さい（上付きの）数字・記号の 1 スパン。2 行目以降にそれがあれば、その行から新しい
+    脚注とする。脚注は段落の結合の対象外なので、分けたまま別の段落として訳す。
+    """
+    def starts(d: BlockDecision) -> list[int]:
+        if d.kind != BlockKind.FOOTNOTE:
+            return []
+        return [0] + [i for i, ln in enumerate(d.block.lines) if i and _starts_with_footnote_mark(ln)]
+
+    _split_blocks(pa, starts)
+
+
+def split_label_rows(pa: PageAnalysis) -> None:
+    """どの行も、太字の短いラベル（"JFT 1:" "JFT 2:" …）で同じ位置から始まるブロックを、行ごとの段落に分ける。
+
+    枠で囲んだ表の行が 1 つのブロックに抽出されると、行がつながって 1 つの訳になり、行頭が揃わず枠からはみ出す。
+    段落の途中の行が太字のラベルで始まることはない（折り返しの行はラベルで始まらない）ので、すべての行がラベルで
+    始まるときだけ分ける。
+    """
+
+    def starts(d: BlockDecision) -> list[int]:
+        lines = d.block.lines
+        if not d.translate or d.kind != BlockKind.BODY or len(lines) < 2:
+            return []
+        lefts = [bold_label_left(ln) for ln in lines]
+        if any(x is None for x in lefts) or max(lefts) - min(lefts) > 1.0:
+            return []
+        return list(range(len(lines)))
+
+    _split_blocks(pa, starts)
+
+
+def _split_blocks(pa: PageAnalysis, starts: Callable[[BlockDecision], list[int]]) -> None:
+    """starts が返す行の位置（先頭の 0 を含む）で、ブロックを別のブロック（同じ種類・判定）に分ける。"""
+    out: list[BlockDecision] = []
+    next_index = max((d.block.index for d in pa.decisions), default=-1) + 1
+    for d in pa.decisions:
+        out.append(d)
+        at = starts(d) if len(d.block.lines) >= 2 else []
+        if len(at) < 2:
+            continue
+        groups = [d.block.lines[a:b] for a, b in zip(at, at[1:] + [len(d.block.lines)])]
+        d.block.lines = groups[0]
+        d.block.bbox = _bbox_of_lines(groups[0])
+        for lines in groups[1:]:
+            block = TextBlock(page=d.block.page, index=next_index, bbox=_bbox_of_lines(lines), lines=lines)
+            next_index += 1
+            out.append(BlockDecision(block=block, kind=d.kind, skip=d.skip))
+    pa.decisions = out
+
+
+def _starts_with_footnote_mark(line) -> bool:
+    spans = [s for s in line.spans if s.text.strip()]
+    if len(spans) < 2 or not _FOOTNOTE_MARK.match(spans[0].text.strip()):
+        return False
+    return spans[0].size <= spans[1].size * 0.8
+
+
+def _bbox_of_lines(lines: list) -> tuple[float, float, float, float]:
+    return (
+        min(ln.bbox[0] for ln in lines),
+        min(ln.bbox[1] for ln in lines),
+        max(ln.bbox[2] for ln in lines),
+        max(ln.bbox[3] for ln in lines),
+    )
 
 
 _FRAGMENT_REASONS = (SkipReason.MATH, SkipReason.NO_WORDS, SkipReason.NUMERIC)
@@ -291,11 +368,15 @@ def mark_figure_and_table_text(pa: PageAnalysis, page: pymupdf.Page) -> None:
 
 
 def _hrule(d: dict) -> tuple[float, float, float] | None:
-    """横線なら (左端, 右端, 高さの位置)。線（太さのある直線）と、細い塗りの四角を横線とみなす。"""
+    """横線なら (左端, 右端, 高さの位置)。線（太さのある直線）と、細い塗りの四角を横線とみなす。
+
+    細い四角を塗りと線の両方で描く（type "fs"）文書もある（AAS の論文の表の罫線）ので、塗りの四角と同じに扱う。
+    """
     x0, y0, x1, y1 = d["rect"]
     if x1 - x0 < 20:
         return None
-    if d.get("type") == "s" and y1 - y0 < 0.5 or d.get("type") == "f" and y1 - y0 < 1.5:
+    kind = d.get("type")
+    if kind == "s" and y1 - y0 < 0.5 or kind in ("f", "fs") and y1 - y0 < 1.5:
         return (x0, x1, (y0 + y1) / 2)
     return None
 

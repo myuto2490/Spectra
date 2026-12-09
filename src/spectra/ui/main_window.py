@@ -55,7 +55,7 @@ from ..core.export import build_output, finalize
 from ..core.options import OutputMode
 from ..core.pipeline import JobResult, Progress, TranslationJob, open_document
 from ..errors import DocumentError, EncryptedDocumentError, SpectraError
-from ..library import Library, Paper, Translation
+from ..library import Library, LibraryError, Paper, Translation
 from ..library.errors import PaperNotFound, RemoteMissing
 from ..translate import registry
 from ..translate.cache import TranslationCache
@@ -1907,15 +1907,22 @@ class MainWindow(QMainWindow):
         self._release_document()
         self._show_screen(LIBRARY)
         root = self.library.root
-        self.settings.sync_enabled = False
-        self.settings.save()
         self.sync.close()
         self.library.close()
         try:
             restore_backup(path, root)
+            restored = True
         except SpectraError as e:
-            title, _, rest = e.user_message().partition("\n")
-            self._alert(title, rest)
+            restored = False
+            error = e
+        except OSError as e:  # 想定していない失敗も、今のライブラリはそのまま（restore_backup は入れ替えを戻してから止まる）
+            log.exception("restoring the library failed")
+            restored = False
+            error = LibraryError("ライブラリを戻せませんでした。今のライブラリはそのままです。", hint=str(e))
+        if restored:
+            # 同期をオフにするのは、戻せたときだけ（失敗したら、同期の設定も今のまま続ける）
+            self.settings.sync_enabled = False
+            self.settings.save()
         self.library = Library(root)
         self.library_view.library = self.library
         self.lookups.library = self.library
@@ -1923,6 +1930,10 @@ class MainWindow(QMainWindow):
         self.library_view.reload()
         self._refresh_sync_status()
         self._update_state()
+        if not restored:
+            title, _, rest = error.user_message().partition("\n")
+            self._alert(title, rest)
+            return False
         self._show_banner("info", "同期を始める前のライブラリに戻しました", "同期はオフになっています。")
         return True
 

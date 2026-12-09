@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import stat
+import tempfile
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -26,7 +28,11 @@ SQLITE_SIDECARS = ("", "-wal", "-shm", "-journal")
 
 
 def tighten(path: Path, mode: int) -> None:
-    """path（ファイルかフォルダ）に、持ち主以外の権限があれば外して mode にする。無い・リンクなら何もしない。"""
+    """path（ファイルかフォルダ）に、持ち主以外の権限があれば外す。無い・リンクなら何もしない。
+
+    持ち主の権限は今のものを基準にし、mode（FILE_MODE・DIR_MODE）にない権限だけを外す。足すことはしない
+    （読み取り専用の 0444 のファイルは 0400 にし、書き込みの権限を付けない）。
+    """
     if not POSIX:
         return
     try:
@@ -39,15 +45,29 @@ def tighten(path: Path, mode: int) -> None:
     if stat.S_ISLNK(st.st_mode) or not (st.st_mode & 0o077):
         return
     try:
-        os.chmod(path, mode)
+        os.chmod(path, stat.S_IMODE(st.st_mode) & mode & 0o700)
     except OSError as e:
         log.info("cannot make %s private: %s", path, e)
 
 
 def private_dir(path: Path) -> Path:
-    """フォルダを作り（あれば、そのまま）、700 にする。"""
+    """フォルダを作り（あれば、そのまま）、700 にする。
+
+    無い親のフォルダも、上から順に 700 で作る（mkdir(parents=True) の mode は末端にしか効かず、途中のフォルダは
+    umask のまま 755 になる）。もとからあった親のフォルダ（ホームなど）の権限は変えない。
+    """
     path = Path(path)
-    path.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
+    missing = []
+    current = path
+    while not current.exists() and current != current.parent:
+        missing.append(current)
+        current = current.parent
+    for folder in reversed(missing):
+        with contextlib.suppress(FileExistsError):  # 同時に作られた
+            folder.mkdir(mode=DIR_MODE)
+        tighten(folder, DIR_MODE)  # umask で mode が削られても 700 に（足りない権限は足さない）
+    if not path.is_dir():
+        path.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)  # ファイルなどがあれば、ここで FileExistsError
     tighten(path, DIR_MODE)
     return path
 
@@ -73,6 +93,36 @@ def write_private_text(path: Path, text: str) -> None:
         tighten(path, FILE_MODE)  # 以前の版が 644 で作ったファイル（os.open の mode は新しく作るときだけ効く）
     else:
         path.write_text(text, encoding="utf-8")
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    """data を path に書く。同じフォルダに一意の名前の一時ファイル（600。排他で作る）を作って書き、置き換える。
+
+    一時ファイルの名前は毎回違うので、前回の残りや、置かれたシンボリックリンクを開いて書き換えることがない。
+    途中で失敗したら一時ファイルを消し、path は前の中身のまま残る。
+    """
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def open_exclusive(path: Path):
+    """path を新しく作って書き込み用に開く（600）。同じ名前のもの（前回の残り・リンク）は先に消し、リンクの先は書き換えない。
+
+    消した直後に別のものが置かれたら、開かずに FileExistsError になる（O_EXCL）。
+    """
+    path = Path(path)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)  # リンクなら、リンクそのものを消す
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(path, flags, FILE_MODE), "wb")
 
 
 def tighten_tree(root: Path) -> None:

@@ -24,6 +24,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..config.private import FILE_MODE, private_dir, tighten
+
 log = logging.getLogger(__name__)
 
 INDEX_VERSION = 1
@@ -191,10 +193,7 @@ def _is_busy(e: sqlite3.Error) -> bool:
 def _private_file(path: Path) -> None:
     """索引のファイルを、持ち主だけが読み書きできるようにする（本文を含むため）。"""
     for suffix in ("", "-wal", "-shm"):
-        p = path.with_name(path.name + suffix)
-        with contextlib.suppress(OSError):
-            if p.exists() and (p.stat().st_mode & 0o077):
-                os.chmod(p, 0o600)
+        tighten(path.with_name(path.name + suffix), FILE_MODE)  # 持ち主の権限は足さない
 
 
 class FulltextIndex:
@@ -211,8 +210,7 @@ class FulltextIndex:
 
     def _open(self) -> None:
         try:
-            if not self.path.parent.exists():
-                self.path.parent.mkdir(parents=True, mode=0o700)
+            private_dir(self.path.parent)  # 無い親のフォルダも 700 で作る
             if not self.path.exists():
                 # 先に 0600 で作る（-wal・-shm は SQLite が本体と同じ権限で作る）
                 os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +19,7 @@ import httpx
 from ..errors import SpectraError
 from ..translate.base import USER_AGENT
 from . import paths
+from .private import private_dir
 
 log = logging.getLogger(__name__)
 
@@ -104,7 +107,7 @@ def download(font_id: str, progress: Callable[[int, int], None] | None = None, c
     """フォントをダウンロードする。大きさと sha256 が合ったファイルだけを置き、途中で失敗しても不完全なファイルは残さない。"""
     choice = FONT_CHOICES[font_id]
     target = paths.fonts_dir()
-    target.mkdir(parents=True, exist_ok=True)
+    target = private_dir(target)
     own = client is None
     client = client or httpx.Client(timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=True, headers={"User-Agent": USER_AGENT})
     total = sum(size for size, _ in choice.checks.values())
@@ -116,11 +119,13 @@ def download(font_id: str, progress: Callable[[int, int], None] | None = None, c
             if dest.is_file():
                 done += size
                 continue
-            tmp = dest.with_suffix(".part")
+            # 一時ファイルは一意の名前で新しく作る（前回の残りや、置かれたリンクを開いて、その先を書き換えない）
+            fd, part = tempfile.mkstemp(dir=target, prefix=f".{name}.", suffix=".part")
+            tmp = Path(part)
             digest = hashlib.sha256()
             received = 0
             try:
-                with client.stream("GET", url) as r, open(tmp, "wb") as fh:
+                with os.fdopen(fd, "wb") as fh, client.stream("GET", url) as r:
                     r.raise_for_status()
                     for chunk in r.iter_bytes(1 << 16):
                         received += len(chunk)

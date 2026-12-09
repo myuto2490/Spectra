@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
+from ...config.private import open_exclusive
 from ...translate.errors import CancelledError
 from ..errors import LocalDiskFull, RemoteMissing, SyncError, SyncUnavailable
 
@@ -207,7 +208,8 @@ class FolderStorage:
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
             total = full.stat().st_size
-            with self._open_read(full) as src, open(dest, "wb") as out:
+            # 手元の一時ファイルは新しく作る（前回の残りや、置かれたリンクを開いて、その先を書き換えない）
+            with self._open_read(full) as src, open_exclusive(dest) as out:
                 while True:
                     if cancel is not None and cancel.is_set():
                         raise CancelledError

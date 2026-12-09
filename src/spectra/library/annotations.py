@@ -39,4 +39,5 @@ def check(kind, page, color, quote, comment) -> None:
 
 
 def _coord(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and abs(value) <= MAX_COORD
+    # 範囲を先に調べる（浮動小数点にできない大きな整数で、math.isfinite が OverflowError を出さないように）
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and abs(value) <= MAX_COORD and math.isfinite(value)

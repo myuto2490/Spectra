@@ -27,7 +27,14 @@ from pathlib import Path
 
 from ... import __version__
 from ...translate.errors import CancelledError
-from ..errors import HashMismatch, LocalDiskFull, PaperNotFound, RemoteMissing, SyncUnavailable
+from ..errors import (
+    HashMismatch,
+    LocalDiskFull,
+    PaperNotFound,
+    RemoteMissing,
+    SyncError,
+    SyncUnavailable,
+)
 from ..models import Author, Metadata, Paper, Translation
 from ..store import Library
 from . import annotations as AN
@@ -306,17 +313,24 @@ class SyncEngine:
                         db.execute("DELETE FROM remote_files WHERE path = ?", (e.path,))
                     continue
                 data = self._parse(key, obj) if obj is not None else None
-            except (RemoteMissing, ValueError):
-                data = None
+                if data is not None and data.get("_kind") == "device" and data.get("device") == self.device.id:
+                    data = None  # 自分の端末の情報（とその競合コピー）は使わないので、名前を手元に残さない
+                blob = dumps(data) if data is not None else None
+                if blob is not None:
+                    blob.encode("utf-8")  # 保存できない文字（対になっていないサロゲート）が残っていないか
             except SyncUnavailable as err:
                 report.errors.append(f"{e.path}: {err}")
                 continue
-            if data is not None and data.get("_kind") == "device" and data.get("device") == self.device.id:
-                data = None  # 自分の端末の情報（とその競合コピー）は使わないので、名前を手元に残さない
+            except (RemoteMissing, ValueError):
+                data = blob = None
+            except (TypeError, OverflowError, UnicodeError, RecursionError, KeyError, AttributeError) as err:
+                # 想定外の値を持つ 1 件のファイルで、同期全体を止めない（そのファイルだけ、届いていないものとして扱う）
+                log.warning("ignored a sync file that could not be read (%s): %s", type(err).__name__, e.path)
+                data = blob = None
             with self.state.tx() as db:
                 db.execute(
                     "INSERT OR REPLACE INTO remote_files (path, size, mtime, data) VALUES (?, ?, ?, ?)",
-                    (e.path, e.size, e.mtime if now - e.mtime > RECENT_SECONDS else -1.0, dumps(data) if data is not None else None),
+                    (e.path, e.size, e.mtime if now - e.mtime > RECENT_SECONDS else -1.0, blob),
                 )
         gone = set(known) - seen
         if gone:
@@ -1011,6 +1025,8 @@ class SyncEngine:
                 if winner["device"] == self.device.id:
                     base = translation_info(paper.translation)
                 else:
+                    if not self._translation_arrived(paper, winner, own):
+                        continue  # 新しい訳文の PDF がまだ届いていない。旧い訳文を残し、次の同期でもう一度試す
                     info = Translation(paper_id=paper.id, **winner["info"])
                     with self.library.quiet():
                         self.library.sync_set_translation(paper.id, info)
@@ -1027,6 +1043,26 @@ class SyncEngine:
                 )
             changes.append(RemoteChange("translation", sha, paper.id))
         return changes
+
+    def _translation_arrived(self, paper: Paper, winner: dict, own: dict) -> bool:
+        """ほかの端末の訳文に置き換えてよいか: その PDF が同期フォルダにあり、ハッシュが合うか。
+
+        置き換えると、手元の訳文のファイルと、同期フォルダの自分の訳文が消える。新しい訳文の PDF が届く前
+        （同期アプリの遅れ・欠け・途中までのファイル）に消すと、どちらの版も開けなくなるので、確かめてから置き換える。
+        失うものがなければ（手元にも同期フォルダにも自分の訳文がない）、これまでどおり確かめずに置き換える
+        （PDF は開くときに取得し、そこでハッシュを確かめる）。
+        """
+        if not paper.has_translation_file and not own.get("alive"):
+            return True
+        src = F.translation_pdf_path(paper.sha256, winner["device"])
+        try:
+            if not self.storage.exists(src):
+                self.storage.request_download(src)
+                return False
+            return self.storage.sha256(src) == winner["pdf_sha"]
+        except (SyncError, OSError) as e:
+            log.info("translation for %s has not arrived yet: %s", paper.sha256[:12], e)
+            return False
 
     # -- 反映の途中で落ちたとき（エコーの防止） ---------------------------------------
 

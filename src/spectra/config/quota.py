@@ -6,17 +6,16 @@ Gemini の 1 日の上限は、米国太平洋時間の 0 時に戻る（日本�
 
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import json
 import logging
 import math
-import os
 import threading
 import time
 from pathlib import Path
 
 from . import paths
+from .private import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -95,10 +94,6 @@ class QuotaBook:
     def _write(self, data: dict[str, float]) -> None:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, self.path)
+            write_atomic(self.path, json.dumps(data).encode("utf-8"))  # 一時ファイルは一意の名前で、失敗したら消える
         except OSError:
             log.warning("could not save the quota record", exc_info=True)
-            with contextlib.suppress(OSError):
-                self.path.with_name(self.path.name + ".tmp").unlink(missing_ok=True)

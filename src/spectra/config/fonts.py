@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,11 +118,13 @@ def download(font_id: str, progress: Callable[[int, int], None] | None = None, c
             if dest.is_file():
                 done += size
                 continue
-            tmp = dest.with_suffix(".part")
+            # 一時ファイルは一意の名前で新しく作る（前回の残りや、置かれたリンクを開いて、その先を書き換えない）
+            fd, part = tempfile.mkstemp(dir=target, prefix=f".{name}.", suffix=".part")
+            tmp = Path(part)
             digest = hashlib.sha256()
             received = 0
             try:
-                with client.stream("GET", url) as r, open(tmp, "wb") as fh:
+                with os.fdopen(fd, "wb") as fh, client.stream("GET", url) as r:
                     r.raise_for_status()
                     for chunk in r.iter_bytes(1 << 16):
                         received += len(chunk)

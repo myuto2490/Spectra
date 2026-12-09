@@ -377,7 +377,11 @@ def _enospc_on_write(monkeypatch):
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_open(file, mode, *args, **kw)
 
+    def fake_exclusive(path):  # 同期フォルダからの取得は、手元の一時ファイルを新しく作る
+        raise OSError(errno.ENOSPC, "No space left on device")
+
     monkeypatch.setattr("spectra.library.sync.storage.open", fake_open, raising=False)
+    monkeypatch.setattr("spectra.library.sync.storage.open_exclusive", fake_exclusive)
 
 
 def test_fetch_reports_local_disk_full(devs, pdf, monkeypatch):

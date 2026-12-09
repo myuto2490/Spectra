@@ -684,6 +684,65 @@ def test_restore_to_before_first_sync(tmp_path, monkeypatch, cloud, dialogs):
         lib_a.close()
 
 
+def test_a_failed_restore_keeps_the_library_and_sync(tmp_path, monkeypatch, cloud, dialogs):
+    """戻す途中で失敗したら、今のライブラリも同期の設定もそのまま。成功の知らせは出さず、失敗を知らせる。"""
+    import shutil
+
+    monkeypatch.setenv("SPECTRA_DEV", "1")
+    from spectra.config import paths
+    from spectra.config.secrets import SecretStore
+    from spectra.config.settings import Settings
+    from spectra.library import Library
+    from spectra.ui.app import create_app
+    from spectra.ui.main_window import MainWindow
+
+    root = cloud / "Spectra Sync"
+    root.mkdir(parents=True)
+    mine = Library(paths.library_dir())
+    mine.add(_paper(tmp_path, "mine.pdf", "Mine"))
+    mine.close()
+    lib_a = Library(tmp_path / "A" / "library")
+    engine_a = SyncEngine(lib_a, FakeFolderStorage(root), DeviceInfo("1" * 32, "MacBook Pro"))
+    lib_a.add(_paper(tmp_path, "theirs.pdf", "Theirs"))
+    engine_a.sync_now()
+
+    app = create_app([])
+    settings = Settings(engine="dummy", metadata_lookup=False, sync_enabled=True, sync_folder=str(cloud))
+    w = MainWindow(
+        settings=settings,
+        secrets=SecretStore(use_keyring=False),
+        sync_engine_factory=lambda s, lib: SyncEngine(lib, FakeFolderStorage(root), DeviceInfo("2" * 32, "Windows")),
+    )
+    w.show()
+    try:
+        assert pump(app, 10, until=lambda: len(w.library.papers()) == 2)
+        path = w.sync.backup_path()
+        assert path is not None
+        real = shutil.copyfile
+        calls = []
+
+        def flaky(src, dst, *a, **kw):
+            calls.append(src)
+            if len(calls) == 2:
+                raise OSError(28, "No space left on device")
+            return real(src, dst, *a, **kw)
+
+        monkeypatch.setattr(shutil, "copyfile", flaky)
+        assert w.restore_backup(path) is False
+        monkeypatch.setattr(shutil, "copyfile", real)
+        assert "ライブラリは変更していません" in dialogs[-1]
+        assert sorted(p.file_name for p in w.library.papers()) == ["mine.pdf", "theirs.pdf"]
+        assert w.settings.sync_enabled
+        assert "戻しました" not in w.banner._title.text()
+        assert w.library_view.library is w.library and w.sync.library is w.library
+    finally:
+        w.close()
+        w.library.close()
+        _dispose(app, w)
+        engine_a.close()
+        lib_a.close()
+
+
 def test_pausing_during_a_sync_closes_the_engine_after_it_finishes(make_window, cloud):
     """同期の途中で一時停止しても、同期の記録を書いている最中にエンジンを閉じない。"""
     (cloud / "Spectra Sync").mkdir(parents=True)

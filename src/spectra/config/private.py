@@ -12,9 +12,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import stat
+import tempfile
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -73,6 +75,36 @@ def write_private_text(path: Path, text: str) -> None:
         tighten(path, FILE_MODE)  # 以前の版が 644 で作ったファイル（os.open の mode は新しく作るときだけ効く）
     else:
         path.write_text(text, encoding="utf-8")
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    """data を path に書く。同じフォルダに一意の名前の一時ファイル（600。排他で作る）を作って書き、置き換える。
+
+    一時ファイルの名前は毎回違うので、前回の残りや、置かれたシンボリックリンクを開いて書き換えることがない。
+    途中で失敗したら一時ファイルを消し、path は前の中身のまま残る。
+    """
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def open_exclusive(path: Path):
+    """path を新しく作って書き込み用に開く（600）。同じ名前のもの（前回の残り・リンク）は先に消し、リンクの先は書き換えない。
+
+    消した直後に別のものが置かれたら、開かずに FileExistsError になる（O_EXCL）。
+    """
+    path = Path(path)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)  # リンクなら、リンクそのものを消す
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    return os.fdopen(os.open(path, flags, FILE_MODE), "wb")
 
 
 def tighten_tree(root: Path) -> None:

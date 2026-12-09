@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .. import APP_NAME
 from . import paths
+from .private import write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -223,13 +224,13 @@ class SecretStore:
 
     def _write_file(self, data: dict[str, str]) -> None:
         self.fallback_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.fallback_file.with_suffix(".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-        os.replace(tmp, self.fallback_file)
-        with contextlib.suppress(OSError):
+        # 一時ファイルは一意の名前で 600 で作る（前回の残りや、置かれたリンクを開いて書かない。既存の一時ファイルの
+        # 権限を受け継がない）。置き換えた後にも 600 を確かめ、できなければ警告に残す（キーが他の利用者に読まれうる）
+        write_atomic(self.fallback_file, json.dumps(data).encode("utf-8"))
+        try:
             os.chmod(self.fallback_file, 0o600)
+        except OSError as e:
+            log.warning("could not restrict the permissions of the key file: %s", e)
 
     def _remove_from_file(self, engine: str) -> None:
         data = self._read_file()

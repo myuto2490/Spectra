@@ -44,6 +44,35 @@ def test_third_party_licenses_cover_what_is_bundled(tpl, tmp_path):
     assert "Python Software Foundation" in text
 
 
+def test_lgpl_text_is_added_even_when_the_package_has_other_license_files(tpl, tmp_path, monkeypatch):
+    """Windows の shiboken6 は、dist-info に Qt の商用ライセンスの案内（LicenseRef-Qt-Commercial.txt）だけを持つ。
+    それでも LGPL v3 で使うので、LGPL と GPL の全文を載せる（macOS の wheel はファイルを持たないので、違いに気づきにくい）。"""
+
+    class Dist:
+        version = "6.0.0"
+        metadata = {"Name": "shiboken6", "License-Expression": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"}
+
+    commercial = tmp_path / "LicenseRef-Qt-Commercial.txt"
+    commercial.write_text("Qt commercial license notice", encoding="utf-8")
+    monkeypatch.setattr(tpl, "runtime_distributions", lambda: [Dist()])
+    monkeypatch.setattr(tpl, "license_files", lambda dist: [commercial])
+    text = tpl.build_text()
+    assert "Qt commercial license notice" in text
+    assert "GNU LESSER GENERAL PUBLIC LICENSE" in text and "GNU GENERAL PUBLIC LICENSE" in text
+    assert "Used under the GNU Lesser General Public License v3" in text
+
+
+def test_a_package_without_any_license_is_refused(tpl, monkeypatch):
+    class Dist:
+        version = "1.0"
+        metadata = {"Name": "mystery", "License-Expression": "MIT"}
+
+    monkeypatch.setattr(tpl, "runtime_distributions", lambda: [Dist()])
+    monkeypatch.setattr(tpl, "license_files", lambda dist: [])
+    with pytest.raises(SystemExit):
+        tpl.build_text()
+
+
 def test_about_shows_the_same_freetype_credit(tpl):
     from spectra.ui.about import NOTICES
 
@@ -61,8 +90,8 @@ def test_about_opens_the_bundled_licenses_and_falls_back_to_github(monkeypatch, 
     (tmp_path / "LICENSE.txt").write_text("AGPL", encoding="utf-8")
     (tmp_path / "THIRD_PARTY_LICENSES.txt").write_text("...", encoding="utf-8")
     links = dict(about.license_links())
-    assert links["ライセンス"].toLocalFile() == str(tmp_path / "LICENSE.txt")
-    assert links["他のソフトウェアのライセンス"].toLocalFile() == str(tmp_path / "THIRD_PARTY_LICENSES.txt")
+    assert Path(links["ライセンス"].toLocalFile()) == tmp_path / "LICENSE.txt"  # Windows では区切りが / になる
+    assert Path(links["他のソフトウェアのライセンス"].toLocalFile()) == tmp_path / "THIRD_PARTY_LICENSES.txt"
 
 
 def test_the_app_does_not_use_pillow():

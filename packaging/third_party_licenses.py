@@ -132,18 +132,20 @@ def build_text() -> str:
         expr = dist.metadata.get("License-Expression") or dist.metadata.get("License") or ""
         files = license_files(dist)
         head = [f"License: {expr.splitlines()[0]}" if expr else "License: see below"]
-        if files:
-            parts.append(_section(f"{name} {ver}", *head))
-            for path in files:
-                parts += [f"--- {path.name} ---", path.read_text(encoding="utf-8", errors="replace").rstrip("\n"), ""]
-        elif "LGPL-3.0" in expr:
+        lgpl = "LGPL-3.0" in expr
+        if not files and not lgpl:
+            raise SystemExit(f"{name} のライセンスのファイルが見つかりません。packaging/third_party_licenses.py に追加してください")
+        note = []
+        if lgpl:
+            # LGPL v3 で使う。全文は dist-info に無いことがある（PySide6 は持たず、Windows の shiboken6 は
+            # Qt の商用ライセンスの案内だけを持つ）ので、持っているファイルにかかわらず、末尾に全文を載せる
             lgpl_needed = True
-            note = ["Used under the GNU Lesser General Public License v3 (the full text is at the end of this file)."]
+            note.append("Used under the GNU Lesser General Public License v3 (the full text is at the end of this file).")
             if _normalize(name).startswith(("pyside6", "shiboken6")):
                 note.append(f"Qt includes third-party components; their licenses are listed at {QT_THIRD_PARTY}")
-            parts.append(_section(f"{name} {ver}", *head, *note))
-        else:
-            raise SystemExit(f"{name} のライセンスのファイルが見つかりません。packaging/third_party_licenses.py に追加してください")
+        parts.append(_section(f"{name} {ver}", *head, *note))
+        for path in files:
+            parts += [f"--- {path.name} ---", path.read_text(encoding="utf-8", errors="replace").rstrip("\n"), ""]
     parts.append(_section(f"Python {version}", "License: PSF License Agreement and others (below)",
                           f"Software incorporated in Python: https://docs.python.org/{version.rsplit('.', 1)[0]}/license.html"))
     parts += [python_license().read_text(encoding="utf-8", errors="replace").rstrip("\n"), ""]

@@ -384,5 +384,7 @@ def test_the_marker_reaches_the_disk_before_anything_is_moved(root, backed_up, m
     restore_backup(backup, root)
     marker = events.index(("replace", RESTORE_MARKER))
     first_db = next(i for i, e in enumerate(events) if isinstance(e, tuple) and e[1] == DB_NAME)
-    assert "fsync" in events[:marker] and "fsync" in events[marker:first_db]  # 中身と、フォルダの名前の変更
+    assert "fsync" in events[:marker]  # 印の中身
+    if private.POSIX:  # 置き換えたこと（フォルダ）。Windows ではフォルダを開いて fsync できないので、しない
+        assert "fsync" in events[marker:first_db]
     assert marker < first_db

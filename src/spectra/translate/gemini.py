@@ -123,6 +123,12 @@ def system_prompt(options: TranslateOptions) -> str:
 8. 訳文以外の説明や注記は書かない。"""
 
 
+# 英語のまま返った文を、最後に 1 件だけ送り直すときに足す規則（送り直し専用。キャッシュの名前空間は変えない）
+INSIST_RULE = """
+9. この要素は、前回の依頼で英語のまま返されました。英語の文なので、必ず日本語に訳してください。
+   原語のまま残してよいのは、規則 4・5 の固有名詞・略語・変数名などだけです。原文をそのまま返さないでください。"""
+
+
 class ModelUnavailableError(TranslatorError):
     title = "このモデルは現在使えません"
     retryable = False
@@ -335,6 +341,13 @@ class GeminiTranslator(Translator):
                 log.warning("gemini: one item came back empty")
                 return [""]
             elif looks_untranslated(s, t):
+                # 最後に 1 回だけ、「必ず日本語に訳す」規則を足して送り直す（残りの回数があるときだけ）
+                if budget[0] >= 1:
+                    budget[0] -= 1
+                    insisted = self._insist(s)
+                    if insisted is not None:
+                        log.info("gemini: one item came back in English; translated when asked again firmly")
+                        return [insisted]
                 log.warning("gemini: one item came back in English")
                 return [None]
             elif not placeholders_match(s, t):
@@ -351,6 +364,16 @@ class GeminiTranslator(Translator):
             budget[0] -= 2
         mid = len(texts) // 2
         return self._translate_batch(texts[:mid], budget, resending) + self._translate_batch(texts[mid:], budget, resending)
+
+    def _insist(self, text: str) -> str | None:
+        """英語のまま返った 1 件を、強い指示（INSIST_RULE）で送り直す。訳されて返れば訳文、だめなら None。"""
+        try:
+            result = self._request([{"id": 0, "text": _unescape(text)}], insist=True)
+        except _BlockedError:
+            return None
+        if result is None or len(result) != 1 or _rank(text, result[0]) == 0:
+            return None
+        return result[0]
 
     def _resend(self, texts: list[str], result: list[str | None], bad: list[int], budget: list[int]) -> None:
         """崩れた・英語のまま・空で返った項目（bad）だけを送り直し、result を書き換える。
@@ -422,7 +445,7 @@ class GeminiTranslator(Translator):
             headers = {"content-type": r.headers.get("content-type", "")}
             return httpx.Response(r.status_code, headers=headers, content=bytes(data), request=r.request)
 
-    def _request(self, items: list[dict]) -> list[str | None] | None:
+    def _request(self, items: list[dict], insist: bool = False) -> list[str | None] | None:
         config: dict = {
             "responseMimeType": "application/json",
             "responseSchema": _RESPONSE_SCHEMA,
@@ -433,7 +456,7 @@ class GeminiTranslator(Translator):
         if idx < len(levels):
             config["thinkingConfig"] = {"thinkingLevel": levels[idx]}
         body = {
-            "systemInstruction": {"parts": [{"text": system_prompt(self.options)}]},
+            "systemInstruction": {"parts": [{"text": system_prompt(self.options) + (INSIST_RULE if insist else "")}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps(items, ensure_ascii=False)}]}],
             "generationConfig": config,
         }
@@ -442,7 +465,7 @@ class GeminiTranslator(Translator):
         if r.status_code == 400 and "thinkingConfig" in config and "thinking" in r.text.lower():
             # その思考レベルに対応していないモデルは、次のレベル（最後は指定なし）で送り直す
             self._thinking_index[self.model] = idx + 1
-            return self._request(items)
+            return self._request(items, insist)
         self._raise_for_status(r)
         try:
             data = r.json()

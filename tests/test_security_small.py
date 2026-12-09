@@ -99,6 +99,13 @@ def test_deep_error_body_still_classifies_by_status():
         GeminiTranslator._raise_for_status(r)
 
 
+def test_deeply_nested_response_body_is_a_service_error():
+    t = GeminiTranslator(api_key="k", client=_client(lambda r: httpx.Response(200, content=_deep_json())))
+    t.sleep = lambda _s: None
+    with pytest.raises(gemini.ServiceError):
+        t._request([{"id": 0, "text": "a"}])
+
+
 def test_response_body_is_bounded(monkeypatch):
     monkeypatch.setattr(gemini, "MAX_RESPONSE_BYTES", 1000)
     t = GeminiTranslator(api_key="k", client=_client(lambda r: httpx.Response(200, content=b" " * 5000)))

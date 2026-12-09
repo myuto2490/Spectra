@@ -446,7 +446,7 @@ class GeminiTranslator(Translator):
         self._raise_for_status(r)
         try:
             data = r.json()
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:  # 深すぎる入れ子も、解釈できない応答として扱う
             raise ServiceError("Gemini の応答を解釈できませんでした") from e
         if not isinstance(data, dict):
             raise ServiceError("Gemini の応答を解釈できませんでした")

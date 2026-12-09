@@ -24,6 +24,9 @@ from spectra.library.metadata import extract_local
         ("<mml:math><mml:msub><mml:mi>H</mml:mi><mml:mn>2</mml:mn></mml:msub></mml:math> Gas", "H2 Gas"),
         ("Bounds When a < b and c > d", "Bounds When a < b and c > d"),  # 不等号はタグではない
         ("Plain Title", "Plain Title"),
+        ("H<sub>2</sub>O and CH<sub>4</sub>", "H₂O and CH₄"),  # 1 つの文字列に添字が 2 つ以上
+        ("CO<sub>2</sub> and HC <sub>5</sub> N in <i>E. coli</i>", "CO₂ and HC₅N in E. coli"),
+        ("x<sub><i>max</i></sub> and 10<sup>6</sup>", "xₘₐₓ and 10⁶"),
     ],
 )
 def test_strip_markup(raw, expected):

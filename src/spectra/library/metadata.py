@@ -14,6 +14,7 @@ from pathlib import Path
 import pymupdf
 
 from .identifiers import find_arxiv, find_doi, normalize_doi
+from .markup import strip_markup
 from .models import Author, Metadata
 
 log = logging.getLogger(__name__)
@@ -66,9 +67,10 @@ def _embedded(doc: pymupdf.Document, file_name: str) -> Metadata:
         log.debug("unreadable XMP", exc_info=True)
         xmp = ""
     md = Metadata()
-    title = clean_text(info.get("title") or "")
+    # 出版社の PDF は、題名の化学式の添字などを書式のタグ（XMP ではエスケープしたもの）で書いていることがある
+    title = strip_markup(clean_text(info.get("title") or ""))
     if not title and (m := _XMP_TITLE.search(xmp)):
-        title = clean_text(m.group(1))
+        title = strip_markup(clean_text(m.group(1)))
     if title and not is_junk_title(title, file_name):
         md.title = title
     if m := _XMP_DOI.search(xmp):

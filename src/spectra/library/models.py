@@ -6,6 +6,8 @@ from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import ClassVar
 
+from .markup import strip_markup
+
 META_STATUSES = ("pending", "done", "failed", "local")  # local: オンライン照会をしない設定
 NOTE_MAX_CHARS = 100_000  # 論文ごとのノートの長さの上限
 ANNOTATION_KINDS = ("highlight", "underline", "note")  # マーカー・下線・付箋
@@ -185,7 +187,12 @@ class Paper:
 
     @property
     def display_title(self) -> str:
-        return self.metadata.title or Path(self.file_name).stem
+        # 書式のタグを含んだまま保存された題名（以前の版で Crossref から取り込んだもの）も、タグを除いて表示する
+        return strip_markup(self.metadata.title) or Path(self.file_name).stem
+
+    @property
+    def display_venue(self) -> str:
+        return strip_markup(self.metadata.venue)
 
     @property
     def authors_short(self) -> str:

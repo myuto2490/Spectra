@@ -743,6 +743,28 @@ def test_a_failed_restore_keeps_the_library_and_sync(tmp_path, monkeypatch, clou
         lib_a.close()
 
 
+def test_the_app_says_where_the_old_library_is_when_it_cannot_reopen_it(make_window, monkeypatch, dialogs):
+    """入れ替えにも戻しにも失敗し、開き直すときの回復も失敗したら、元の DB の場所を知らせて終了する（例外を外に出さない）。"""
+    from spectra.library import LibraryError
+
+    app, w = make_window()
+    pump(app, 5, until=lambda: not w.sync._running)
+    kept = "/somewhere/.before-restore-abc"
+
+    def fail_restore(path, root):
+        raise LibraryError("ライブラリを戻す途中で失敗し、元に戻せませんでした。", hint=f"元のデータベースは {kept} に残っています。")
+
+    def fail_open(root):
+        raise LibraryError("前回、ライブラリを戻す途中で止まっていて、元のデータベースを戻せませんでした。", hint=f"元のデータベースは {kept} に残っています。")
+
+    monkeypatch.setattr("spectra.library.store.restore_backup", fail_restore)
+    monkeypatch.setattr("spectra.ui.main_window.Library", fail_open)
+    assert w.restore_backup(w.library.root.parent / "library-backups" / "x") is False
+    assert kept in dialogs[-1] and "Spectra を終了します" in dialogs[-1]
+    pump(app, 5, until=lambda: not w.isVisible())
+    assert not w.isVisible()
+
+
 def test_pausing_during_a_sync_closes_the_engine_after_it_finishes(make_window, cloud):
     """同期の途中で一時停止しても、同期の記録を書いている最中にエンジンを閉じない。"""
     (cloud / "Spectra Sync").mkdir(parents=True)

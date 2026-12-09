@@ -95,22 +95,39 @@ def write_private_text(path: Path, text: str) -> None:
         path.write_text(text, encoding="utf-8")
 
 
-def write_atomic(path: Path, data: bytes) -> None:
+def write_atomic(path: Path, data: bytes, *, durable: bool = False) -> None:
     """data を path に書く。同じフォルダに一意の名前の一時ファイル（600。排他で作る）を作って書き、置き換える。
 
     一時ファイルの名前は毎回違うので、前回の残りや、置かれたシンボリックリンクを開いて書き換えることがない。
     途中で失敗したら一時ファイルを消し、path は前の中身のまま残る。
+    durable: 中身と、置き換えたこと（フォルダ）をディスクに書き出してから戻る（電源が落ちても、書いた後の操作より先に残る）。
     """
     path = Path(path)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+            if durable:
+                fh.flush()
+                os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+    if durable:
+        _fsync_dir(path.parent)
+
+
+def _fsync_dir(folder: Path) -> None:
+    """フォルダの中の名前の変更（作成・置き換え）をディスクに書き出す。POSIX だけ（Windows ではフォルダを開けない）。"""
+    if not POSIX:
+        return
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def open_exclusive(path: Path):

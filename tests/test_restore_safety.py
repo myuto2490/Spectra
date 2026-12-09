@@ -349,3 +349,40 @@ def test_restore_marker_lists_only_database_files(root, backed_up):
     assert second.id in _papers(root)
     assert (root.parent / "outside").read_text() == "keep"
     assert _user_version(root / DB_NAME) == len(MIGRATIONS)
+
+
+def test_an_empty_aside_left_before_the_marker_is_removed(root, backed_up):
+    """退避用のフォルダを作った直後（印を書く前）に止まったら、空のフォルダを before-restore-* として残さない。"""
+    _, second = backed_up
+    (root / ".before-restore-x").mkdir()
+    partial = root / ".before-restore-y"
+    partial.mkdir()
+    (partial / f".{RESTORE_MARKER}.abc.tmp").write_text("{")  # 印を書いている途中の一時ファイル
+    assert second.id in _papers(root)
+    assert not (root / ".before-restore-x").exists() and not partial.exists()
+    assert not list((root.parent / "library-backups").glob("before-restore-*"))
+
+
+def test_the_marker_reaches_the_disk_before_anything_is_moved(root, backed_up, monkeypatch):
+    """印は fsync してから DB を移す（電源が落ちても「移した後なのに印が空」にならない）。"""
+    from spectra.config import private
+
+    backup, _ = backed_up
+    events = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd):
+        events.append("fsync")
+        return real_fsync(fd)
+
+    def replace(src, dst):
+        events.append(("replace", os.path.basename(str(dst))))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(private.os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    restore_backup(backup, root)
+    marker = events.index(("replace", RESTORE_MARKER))
+    first_db = next(i for i, e in enumerate(events) if isinstance(e, tuple) and e[1] == DB_NAME)
+    assert "fsync" in events[:marker] and "fsync" in events[marker:first_db]  # 中身と、フォルダの名前の変更
+    assert marker < first_db

@@ -121,6 +121,7 @@ class MainWindow(QMainWindow):
         self.secrets = secrets or SecretStore()
         self.cache = TranslationCache(paths.translation_cache_file())
         self.library = library or Library()
+        self._library_lost = False  # バックアップから戻した後に、ライブラリを開き直せなかった（終了する）
         self.queue = TranslationQueue(self._run_translation, self)
         self.lookups = LookupQueue(self.library, self)
         self.sync = SyncController(self.settings, self.library, sync_engine_factory, self)
@@ -1905,6 +1906,7 @@ class MainWindow(QMainWindow):
         for pid in list(self.sync.downloads):
             self.sync.cancel_download(pid)
         self._release_document()
+        self.library_view.side_panel.flush_note()  # 一覧の横で入力中のノートも、閉じる前に保存する
         self._show_screen(LIBRARY)
         root = self.library.root
         self.sync.close()
@@ -1923,7 +1925,18 @@ class MainWindow(QMainWindow):
             # 同期をオフにするのは、戻せたときだけ（失敗したら、同期の設定も今のまま続ける）
             self.settings.sync_enabled = False
             self.settings.save()
-        self.library = Library(root)
+        try:
+            library = Library(root)
+        except SpectraError as e:
+            # 入れ替えにも、その後の戻しにも失敗した（I/O の失敗が続いた）。元の DB の場所を知らせて終了する
+            # （起動のときに開けなかったのと同じ扱い。次に起動すると、もう一度戻す）
+            log.exception("could not reopen the library after restoring")
+            title, _, rest = e.user_message().partition("\n")
+            self._alert(title, f"{rest}\nSpectra を終了します。".lstrip())
+            self._library_lost = True
+            QTimer.singleShot(0, self.close)
+            return False
+        self.library = library
         self.library_view.library = self.library
         self.lookups.library = self.library
         self.sync.rebind(self.library)
@@ -2324,8 +2337,9 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.queue.cancel_all()
-        self.side_panel.flush_note()
-        self.library_view.side_panel.flush_note()
+        if not self._library_lost:  # ライブラリを開き直せなかったときは、閉じた DB に書かない
+            self.side_panel.flush_note()
+            self.library_view.side_panel.flush_note()
         self._unlisten()
         self.sync.close()
         self.fulltext.close()

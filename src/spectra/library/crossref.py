@@ -11,13 +11,14 @@ import httpx
 from . import _http
 from .errors import LookupFailed
 from .identifiers import normalize_doi
-from .markup import strip_markup
+from .markup import MAX_CHARS, strip_markup
 from .metadata import clean_text
 from .models import Author, Metadata
 
 API = "https://api.crossref.org/works/"
-_JATS_TITLE = re.compile(r"<(jats:)?title[^>]*>.*?</(jats:)?title>", re.IGNORECASE | re.DOTALL)
-_TAG = re.compile(r"<[^>]+>")
+# 繰り返しに上限を付け、タグの中に "<" を含めない（閉じない "<" が並ぶ応答で時間がかからないように）
+_JATS_TITLE = re.compile(r"<(?:jats:)?title[^<>]{0,200}>[^<]{0,500}</(?:jats:)?title>", re.IGNORECASE)
+_TAG = re.compile(r"<[^<>]*>")
 
 
 def fetch(doi: str, client: httpx.Client) -> Metadata | None:
@@ -55,7 +56,7 @@ def strip_jats(text: str) -> str:
 
 def _text(value: str) -> str:
     """Crossref の文字列（題名などは "CO<sub>2</sub>" のように書式のタグを含むことがある）を、表示できる形にする。"""
-    return strip_markup(clean_text(value))
+    return strip_markup(clean_text(value))[:MAX_CHARS]
 
 
 def _first(value) -> str:

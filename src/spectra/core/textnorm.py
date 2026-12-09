@@ -14,7 +14,7 @@ import re
 
 _TAG = r'<x id="\d+"/>'
 _INNER_SPACE_OPEN = re.compile(r"（[ 　]+")
-_INNER_SPACE_CLOSE = re.compile(r"[ 　]+）")
+_INNER_SPACE_CLOSE = re.compile(r"(?<![ 　])[ 　]+）")  # 空白の並びの先頭からだけ試す（長い空白で時間がかからないように）
 # 中身に和文（かな・漢字・全角記号）を含まない全角括弧
 _LATIN_PAREN = re.compile(r"（((?:[\x20-\x7E -ɏͰ-Ͽ‐-‧′-″−]|" + _TAG + r")+?)）")
 # マークアップの上ではエスケープされている（&lt;mi&gt;）
@@ -31,7 +31,7 @@ def is_degenerate(text: str) -> bool:
     return _COMBINING_RUN.search(text) is not None
 
 
-_TAG = re.compile(r"<[^>]*>")
+_TAG = re.compile(r"<[^<>]*>")  # タグの中に "<" を含めない（閉じない "<" が並ぶ入力で時間がかからないように）
 _JAPANESE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff]")
 # 訳す語を含まない部分：URL・DOI・メールアドレスと、論文の定型句（著作権表示・連絡先の見出し）
 _NOT_WORDS = re.compile(
@@ -41,9 +41,10 @@ _NOT_WORDS = re.compile(
     re.IGNORECASE,
 )
 # 保護要素で途切れた URL（"https:<x id="0"/>orcid.org<x id="1"/>0000-…"。"//" や "/" が数式として保護される）
-_URL_WITH_TAGS = re.compile(r"(?:https?:|www\.)(?:<[^>]*>|[^\s<>])*", re.IGNORECASE)
+# （タグの中に "<" を含めず、長さに上限を付ける。閉じない "<" が並ぶ入力で時間がかからないように）
+_URL_WITH_TAGS = re.compile(r"(?:https?:|www\.)(?:<[^<>]{0,64}>|[^\s<>])*", re.IGNORECASE)
 # 保護要素の括弧でまとめたメールアドレス（"{alice, bob}@example.org" の "{" "}" が保護される）
-_EMAIL_WITH_TAGS = re.compile(r"<[^>]*>[^<>@]{0,200}?<[^>]*>\s*@[\w-]+(?:\.[\w-]+)+")
+_EMAIL_WITH_TAGS = re.compile(r"<[^<>]{0,64}>[^<>@]{0,200}?<[^<>]{0,64}>\s*@[\w-]+(?:\.[\w-]+)+")
 _WORD = re.compile(r"[A-Za-z]+")
 _ENGLISH_WORD = re.compile(r"\b[a-z]{3,}\b")
 # 数式によく出る、小文字の関数名・略号（英語の文の語としては数えない）

@@ -14,7 +14,7 @@ from pathlib import Path
 import pymupdf
 
 from .identifiers import find_arxiv, find_doi, normalize_doi
-from .markup import strip_markup
+from .markup import MAX_CHARS, strip_markup
 from .models import Author, Metadata
 
 log = logging.getLogger(__name__)
@@ -27,8 +27,13 @@ _JUNK_TITLE = re.compile(
     r"|arxiv:.*|doi:.*|10\.\d{4,9}/.*|[\w\-]*\d[\w\-]*|.*\bpdf\b.*\bcreated\b.*)$",
     re.IGNORECASE,
 )
-_XMP_DOI = re.compile(r"<(?:prism:doi|pdfx:doi|crossmark:DOI)>\s*([^<]+?)\s*</", re.IGNORECASE)
-_XMP_TITLE = re.compile(r"<dc:title>.*?<rdf:li[^>]*>\s*([^<]+?)\s*</rdf:li>", re.IGNORECASE | re.DOTALL)
+# XMP は PDF の作り手が自由に書けるので、細工した XMP で時間がかからないよう、どの繰り返しにも上限を付ける
+# （前後の空白は、取り出してから除く）
+_XMP_DOI = re.compile(r"<(?:prism:doi|pdfx:doi|crossmark:DOI)>([^<]{0,500})</", re.IGNORECASE)
+_XMP_TITLE = re.compile(
+    r"<dc:title>\s{0,200}(?:<(?!rdf:li\b)[^<>]{0,200}>\s{0,200}){0,8}<rdf:li\b[^<>]{0,200}>([^<]{0,5000})</rdf:li>",
+    re.IGNORECASE,
+)
 _SPACES = re.compile(r"\s+")
 
 
@@ -38,7 +43,7 @@ def clean_text(text: str) -> str:
 
 def is_junk_title(title: str, file_name: str = "") -> bool:
     """'Microsoft Word - draft.docx' やファイル名そのものなど、タイトルとして使えない値か。"""
-    t = clean_text(title)
+    t = clean_text(title)[:MAX_CHARS]  # 長い値を _JUNK_TITLE で長く調べない
     if len(t) < 4 or not re.search(r"[^\W\d_]", t):
         return True
     if file_name and t.lower() == Path(file_name).stem.lower():
@@ -68,19 +73,27 @@ def _embedded(doc: pymupdf.Document, file_name: str) -> Metadata:
         xmp = ""
     md = Metadata()
     # 出版社の PDF は、題名の化学式の添字などを書式のタグ（XMP ではエスケープしたもの）で書いていることがある
-    title = strip_markup(clean_text(info.get("title") or ""))
-    if not title and (m := _XMP_TITLE.search(xmp)):
-        title = strip_markup(clean_text(m.group(1)))
+    title = strip_markup(clean_text(info.get("title") or ""))[:MAX_CHARS]
+    if not title and (found := _first_value(_XMP_TITLE, xmp)):
+        title = strip_markup(clean_text(found))[:MAX_CHARS]
     if title and not is_junk_title(title, file_name):
         md.title = title
-    if m := _XMP_DOI.search(xmp):
-        md.doi = normalize_doi(m.group(1))
+    if doi := _first_value(_XMP_DOI, xmp):
+        md.doi = normalize_doi(doi)
     else:
         md.doi = find_doi(" ".join(info.get(k) or "" for k in ("subject", "keywords"))) or ""
     md.authors = _parse_authors(info.get("author") or "")
     if not md.is_empty():
         md.source = "embedded"
     return md
+
+
+def _first_value(pattern: re.Pattern, xmp: str) -> str:
+    """pattern に合う XMP の項目のうち、空白だけでない最初の値。"""
+    for m in pattern.finditer(xmp):
+        if value := m.group(1).strip():
+            return value
+    return ""
 
 
 def _parse_authors(raw: str) -> list[Author]:

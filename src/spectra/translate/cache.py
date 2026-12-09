@@ -13,6 +13,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..config.private import private_sqlite
+
 log = logging.getLogger(__name__)
 
 # 訳文の前後の処理（数式・等幅の保護のプレースホルダー、分割など）の版。古い訳文がそのままでは使えなくなる変更をしたら上げる。
@@ -35,7 +37,7 @@ class TranslationCache:
         """path が None ならメモリ上に作る（テスト・キャッシュ無効時）。"""
         self.path = Path(path) if path else None
         if self.path:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            private_sqlite(self.path)  # 訳文（論文の中身）を含むので、持ち主だけが読めるように作る
         self._lock = threading.Lock()
         self._db = sqlite3.connect(str(self.path) if self.path else ":memory:", check_same_thread=False)
         if int(self._db.execute("PRAGMA user_version").fetchone()[0]) > SCHEMA_VERSION:

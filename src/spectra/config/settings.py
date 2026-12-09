@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..core.options import AnalysisOptions, Formality, OutputMode, RenderOptions, TranslateOptions
 from . import paths
+from .private import private_dir
 
 log = logging.getLogger(__name__)
 
@@ -169,7 +170,7 @@ class Settings:
     def save(self, path: Path | None = None) -> None:
         """一時ファイルに書いてから置き換える（書き込み中の異常終了で壊れないように）。"""
         path = path or paths.settings_file()
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(path.parent)  # 設定のフォルダ（端末の情報なども置く）は持ち主だけが開けるように。ファイルは mkstemp で 600
         data = json.dumps(self._to_file(), ensure_ascii=False, indent=2)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".settings-", suffix=".json")
         try:

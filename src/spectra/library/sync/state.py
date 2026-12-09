@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from ...config.private import private_sqlite
 from ..errors import LibraryError
 
 MIGRATIONS: list[str] = [
@@ -77,6 +78,7 @@ class SyncState:
     def __init__(self, path: Path):
         self.path = Path(path)
         self._lock = threading.RLock()
+        private_sqlite(self.path)  # 同期の記録（書誌情報・ノート・注釈の写し）。持ち主だけが読めるように
         self._db = sqlite3.connect(str(self.path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
         with self._lock:

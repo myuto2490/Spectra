@@ -24,6 +24,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..config import paths
+from ..config.private import private_dir, private_sqlite, write_private_text
 from ..core.pipeline import open_document
 from . import annotations as A
 from .errors import LibraryError, PaperNotFound
@@ -150,7 +151,11 @@ _TEXT_FIELDS = ("title", "venue", "volume", "issue", "pages", "doi", "arxiv_id",
 class Library:
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root else paths.library_dir()
+        # ライブラリ（論文・書誌情報・ノート・注釈）は持ち主だけが読めるようにする（フォルダは 700、DB は 600）
+        private_dir(self.root)
         (self.root / "files").mkdir(parents=True, exist_ok=True)
+        for name in (DB_NAME, STATE_DB_NAME):
+            private_sqlite(self.root / name)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(self.root / DB_NAME), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -238,8 +243,8 @@ class Library:
         try:
             shutil.rmtree(tmp, ignore_errors=True)
             self.backup_to(tmp)
-            (tmp / RESTORE_README).write_text(_restore_readme(self.root, main, state), encoding="utf-8")
-            (tmp / MIGRATION_PENDING).write_text(json.dumps({"main": main, "state": state}), encoding="utf-8")
+            write_private_text(tmp / RESTORE_README, _restore_readme(self.root, main, state))
+            write_private_text(tmp / MIGRATION_PENDING, json.dumps({"main": main, "state": state}))
             # 前の世代は、新しい写しが揃ってから入れ替える（途中で失敗したら、前の世代を元の名前に戻す）
             shutil.rmtree(old, ignore_errors=True)
             moved = folder.exists()
@@ -335,10 +340,11 @@ class Library:
     def backup_to(self, folder: Path) -> Path:
         """DB（library.sqlite3・state.sqlite3）を folder にコピーする（PDF はコピーしない）。WAL のままでも一貫した写しを作る。"""
         folder = Path(folder)
-        folder.mkdir(parents=True, exist_ok=True)
+        private_dir(folder.parent)  # library-backups/（中身は持ち主だけが読めるように）
+        private_dir(folder)
         with self._lock:
             for schema, name in (("main", DB_NAME), ("state", STATE_DB_NAME)):
-                dest = sqlite3.connect(str(folder / name))
+                dest = sqlite3.connect(str(private_sqlite(folder / name)))
                 try:
                     self._db.backup(dest, name=schema)
                 finally:

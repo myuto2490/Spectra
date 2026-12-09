@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ...config import paths
+from ...config.private import private_dir, write_private_text
 from .files import clean_text
 
 log = logging.getLogger(__name__)
@@ -95,14 +96,14 @@ def load_device(path: Path | None = None, name: str = "") -> DeviceInfo:
 
 def _save(path: Path, device_id: str) -> None:
     """device.json には既定の名前だけを書く（利用者が付けた名前は設定にだけ置き、古い名前を手元に残さない）。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_dir(path.parent)
     body = {
         "id": device_id,
         "name": default_name(device_id),
         "fingerprint": _fingerprint(device_id),
         "fingerprint_version": FINGERPRINT_VERSION,
     }
-    path.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    write_private_text(path, json.dumps(body, ensure_ascii=False))  # 指紋を含むので、持ち主だけが読めるように
 
 
 def _valid_id(value) -> bool:

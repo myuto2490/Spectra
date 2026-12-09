@@ -63,6 +63,20 @@ jobs:
       - name: Build with PyInstaller
         working-directory: packaging
         run: pyinstaller --noconfirm --clean spectra.spec
+      - name: Check bundled license texts
+        # どの OS の配布物にも、ライセンスの全文（LGPL v3・GPL v3 を含む）が入っていることを確かめる
+        # （wheel の dist-info の中身は OS ごとに違い、Windows だけ LGPL の全文が抜けたことがある）
+        shell: python
+        run: |
+          from pathlib import Path
+          found = sorted(Path("packaging/dist").rglob("spectra/licenses/THIRD_PARTY_LICENSES.txt"))
+          assert found, "THIRD_PARTY_LICENSES.txt is not bundled"
+          for path in found:
+              text = path.read_text(encoding="utf-8")
+              for needle in ("GNU LESSER GENERAL PUBLIC LICENSE", "GNU GENERAL PUBLIC LICENSE", "Python Software Foundation", "FreeType Project"):
+                  assert needle in text, (path, needle)
+              assert (path.parent / "LICENSE.txt").is_file(), path
+              print("license texts OK:", path)
 
       # ---- macOS: Developer ID 署名 + 公証（証明書が無ければアドホック署名） ----
       - name: Import signing certificate (macOS)

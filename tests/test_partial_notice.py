@@ -84,7 +84,7 @@ def test_notice_counts_prose_and_short_phrases_separately():
         _seg(BlockKind.BODY, '<x id="0"/> = 0.5'),  # 記号だけ
     ]
     notice = untranslated_notice(left)
-    assert "訳すべき本文のうち 2 段落は、原文のままです" in notice
+    assert "本文の 2 段落が、訳されずに原文のまま残っています" in notice
     assert "短い語句 2 個" in notice
 
 
@@ -93,7 +93,7 @@ def test_only_short_phrases_left_are_reported_as_phrases():
         [_seg(BlockKind.HEADING, "3.2 Results on synthetic data sets")], "無料枠の上限に達しました"
     )
     assert notice.startswith("無料枠の上限に達しました。")
-    assert "短い語句 1 個は、原文のままです" in notice and "本文" not in notice
+    assert "短い語句 1 個が、訳されずに原文のまま残っています" in notice and "本文" not in notice
 
 
 def test_no_notice_when_only_names_symbols_or_references_are_left():
@@ -103,6 +103,19 @@ def test_no_notice_when_only_names_symbols_or_references_are_left():
         _seg(BlockKind.BODY, "Doe, J., Roe, R., and Poe, E. A. Learning synthetic features. In CVPR, 2012."),
     ]
     assert untranslated_notice(left) == ""
+
+
+def test_stopping_midway_always_reports_what_was_left():
+    """途中で止まった（無料枠の超過など）ときは、送ってもいない段落も残るので、絞り込まずにすべて数える。"""
+    left = [
+        _seg(BlockKind.HEADING, "Related Work"),
+        _seg(BlockKind.HEADING, "Introduction"),
+        _seg(BlockKind.BODY, PROSE),
+    ]
+    notice = untranslated_notice(left, "無料枠の 1 日あたりの上限に達しました")
+    assert notice.startswith("無料枠の 1 日あたりの上限に達しました。")
+    assert "本文の 1 段落" in notice and "短い語句 2 個" in notice
+    assert untranslated_notice(left[:2], "無料枠の 1 日あたりの上限に達しました") != ""
 
 
 # -- 英語のまま返った文は、強い指示で 1 回だけ頼み直す -----------------------------------------
@@ -156,6 +169,26 @@ def test_still_english_after_insisting_stays_untranslated():
     assert t.translate([PROSE]) == [None]
     assert sum(1 for insisted, _ in calls if insisted) == 1
     assert len(calls) - 1 <= MAX_EXTRA_REQUESTS
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_failure_while_insisting_does_not_fail_the_batch(status):
+    """強い指示での送り直しは「おまけ」。失敗しても、最初の答え（訳せなかった）で終える。"""
+    calls = []
+
+    def handler(req: httpx.Request):
+        body = json.loads(req.content)
+        if INSIST_RULE in body["systemInstruction"]["parts"][0]["text"]:
+            calls.append("insist")
+            return httpx.Response(status, json={"error": {"status": "UNAVAILABLE"}})
+        calls.append("first")
+        items = json.loads(body["contents"][0]["parts"][0]["text"])
+        return _reply([{"id": it["id"], "text": it["text"]} for it in items])
+
+    t = _translator(handler)
+    t.retry_delays = ()
+    assert t.translate([PROSE]) == [None]
+    assert calls == ["first", "insist"]
 
 
 def test_insisting_does_not_change_the_cache_namespace():

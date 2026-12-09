@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-09
+
 ### 追加
 
 - 保存形式の互換性の約束を決め、[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) にまとめました。メジャーバージョンが同じあいだは、それより前の版で作ったライブラリ・設定・同期フォルダ・訳文のキャッシュを、新しい版で必ず開けます。新しい版で作ったデータを古い版で開いたときは、何も書き込まずに止まり、更新をお願いする案内を出します（データは壊れません）
@@ -324,7 +326,7 @@
 **コマンドラインツール**
 - `spectra translate` / `spectra estimate` / `spectra key`
 
-[Unreleased]: https://github.com/myuto2490/Spectra/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.0.0...HEAD
 [0.1.0]: https://github.com/myuto2490/Spectra/releases/tag/v0.1.0
 [0.1.1]: https://github.com/myuto2490/Spectra/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/myuto2490/Spectra/compare/v0.1.1...v0.1.2
@@ -344,3 +346,4 @@
 [0.5.0]: https://github.com/myuto2490/Spectra/compare/v0.4.7...v0.5.0
 [0.5.1]: https://github.com/myuto2490/Spectra/compare/v0.5.0...v0.5.1
 [0.5.2]: https://github.com/myuto2490/Spectra/compare/v0.5.1...v0.5.2
+[1.0.0]: https://github.com/myuto2490/Spectra/compare/v0.5.2...v1.0.0

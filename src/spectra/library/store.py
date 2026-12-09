@@ -169,7 +169,7 @@ class Library:
         # 前回、復元や移行の前のバックアップの入れ替えの途中で止まっていたら、DB を開く（無ければ作る）前に戻す
         _recover_interrupted_restore(self.root)
         _recover_migration_backup(self.root)
-        (self.root / "files").mkdir(parents=True, exist_ok=True)
+        private_dir(self.root / "files")
         for name in (DB_NAME, STATE_DB_NAME):
             private_sqlite(self.root / name)
         self._lock = threading.RLock()
@@ -1144,7 +1144,7 @@ def _write_annotation(db: sqlite3.Connection, a: Annotation) -> None:
 
 def _write_atomic(path: Path, data: bytes) -> None:
     """PDF を書く（一意の名前の一時ファイルに書いてから置き換える。前回の残りやリンクを書き換えない）。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    private_dir(path.parent)
     write_atomic(path, data)
 
 

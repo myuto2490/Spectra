@@ -28,7 +28,11 @@ SQLITE_SIDECARS = ("", "-wal", "-shm", "-journal")
 
 
 def tighten(path: Path, mode: int) -> None:
-    """path（ファイルかフォルダ）に、持ち主以外の権限があれば外して mode にする。無い・リンクなら何もしない。"""
+    """path（ファイルかフォルダ）に、持ち主以外の権限があれば外す。無い・リンクなら何もしない。
+
+    持ち主の権限は今のものを基準にし、mode（FILE_MODE・DIR_MODE）にない権限だけを外す。足すことはしない
+    （読み取り専用の 0444 のファイルは 0400 にし、書き込みの権限を付けない）。
+    """
     if not POSIX:
         return
     try:
@@ -41,15 +45,29 @@ def tighten(path: Path, mode: int) -> None:
     if stat.S_ISLNK(st.st_mode) or not (st.st_mode & 0o077):
         return
     try:
-        os.chmod(path, mode)
+        os.chmod(path, stat.S_IMODE(st.st_mode) & mode & 0o700)
     except OSError as e:
         log.info("cannot make %s private: %s", path, e)
 
 
 def private_dir(path: Path) -> Path:
-    """フォルダを作り（あれば、そのまま）、700 にする。"""
+    """フォルダを作り（あれば、そのまま）、700 にする。
+
+    無い親のフォルダも、上から順に 700 で作る（mkdir(parents=True) の mode は末端にしか効かず、途中のフォルダは
+    umask のまま 755 になる）。もとからあった親のフォルダ（ホームなど）の権限は変えない。
+    """
     path = Path(path)
-    path.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)
+    missing = []
+    current = path
+    while not current.exists() and current != current.parent:
+        missing.append(current)
+        current = current.parent
+    for folder in reversed(missing):
+        with contextlib.suppress(FileExistsError):  # 同時に作られた
+            folder.mkdir(mode=DIR_MODE)
+        tighten(folder, DIR_MODE)  # umask で mode が削られても 700 に（足りない権限は足さない）
+    if not path.is_dir():
+        path.mkdir(parents=True, exist_ok=True, mode=DIR_MODE)  # ファイルなどがあれば、ここで FileExistsError
     tighten(path, DIR_MODE)
     return path
 

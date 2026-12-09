@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .. import APP_NAME
 from . import paths
-from .private import write_atomic
+from .private import private_dir, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -223,7 +223,7 @@ class SecretStore:
             return {}
 
     def _write_file(self, data: dict[str, str]) -> None:
-        self.fallback_file.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(self.fallback_file.parent)
         # 一時ファイルは一意の名前で 600 で作る（前回の残りや、置かれたリンクを開いて書かない。既存の一時ファイルの
         # 権限を受け継がない）。置き換えた後にも 600 を確かめ、できなければ警告に残す（キーが他の利用者に読まれうる）
         write_atomic(self.fallback_file, json.dumps(data).encode("utf-8"))

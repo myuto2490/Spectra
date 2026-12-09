@@ -19,6 +19,7 @@ import httpx
 from ..errors import SpectraError
 from ..translate.base import USER_AGENT
 from . import paths
+from .private import private_dir
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ def download(font_id: str, progress: Callable[[int, int], None] | None = None, c
     """フォントをダウンロードする。大きさと sha256 が合ったファイルだけを置き、途中で失敗しても不完全なファイルは残さない。"""
     choice = FONT_CHOICES[font_id]
     target = paths.fonts_dir()
-    target.mkdir(parents=True, exist_ok=True)
+    target = private_dir(target)
     own = client is None
     client = client or httpx.Client(timeout=httpx.Timeout(60.0, connect=15.0), follow_redirects=True, headers={"User-Agent": USER_AGENT})
     total = sum(size for size, _ in choice.checks.values())

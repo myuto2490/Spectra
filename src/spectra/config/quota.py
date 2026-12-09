@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import paths
-from .private import write_atomic
+from .private import private_dir, write_atomic
 
 log = logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ class QuotaBook:
 
     def _write(self, data: dict[str, float]) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            private_dir(self.path.parent)
             write_atomic(self.path, json.dumps(data).encode("utf-8"))  # 一時ファイルは一意の名前で、失敗したら消える
         except OSError:
             log.warning("could not save the quota record", exc_info=True)

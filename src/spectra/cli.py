@@ -379,6 +379,9 @@ def main(argv: list[str] | None = None) -> int:
         from .ui.app import main as gui_main
 
         return gui_main()
+    from .config.private import secure_existing
+
+    secure_existing()  # GUI と同じく、以前の版が作ったキャッシュ・ライブラリ・バックアップ・ログを持ち主だけが読めるように直す
     try:
         return {"translate": _cmd_translate, "estimate": _cmd_estimate, "key": _cmd_key, "library": _cmd_library}[args.command](args)
     except SpectraError as e:

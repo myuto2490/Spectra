@@ -171,3 +171,56 @@ def test_files_that_are_already_private_are_left_alone(monkeypatch, tmp_path):
     monkeypatch.setattr(private.os, "chmod", lambda *a, **k: calls.append(a))
     private.tighten(tmp_path / "f", private.FILE_MODE)
     assert calls == []
+
+
+@posix
+def test_every_folder_the_app_creates_is_private_on_first_launch(loose_umask, tmp_path, monkeypatch):
+    """初回の起動で、無かった親のフォルダ（data/ など）も 700 で作る（mkdir(parents=True) の mode は末端にしか効かない）。"""
+    home = tmp_path / "fresh" / "spectra"
+    monkeypatch.setenv("SPECTRA_HOME", str(home))
+    Library().close()
+    private.private_dir(paths.cache_dir() / "a" / "b")
+    before = mode(tmp_path)
+    for d in (home.parent, home, paths.data_dir(), paths.library_dir(), paths.library_dir() / "files", paths.cache_dir() / "a"):
+        assert mode(d) == 0o700, d
+    assert mode(tmp_path) == before  # もとからあったフォルダは変えない
+
+
+@posix
+def test_an_existing_parent_folder_is_left_as_it_is(loose_umask, tmp_path):
+    parent = tmp_path / "shared"
+    parent.mkdir(mode=0o755)
+    os.chmod(parent, 0o755)
+    private.private_dir(parent / "mine")
+    assert mode(parent) == 0o755 and mode(parent / "mine") == 0o700
+
+
+@posix
+def test_tightening_keeps_the_owner_bits(tmp_path):
+    """持ち主の権限は足さない: 読み取り専用のファイルに書き込みの権限を付けない。"""
+    cases = {"ro.txt": (0o444, 0o400), "rw.txt": (0o644, 0o600), "x.sh": (0o755, 0o600), "wo.txt": (0o266, 0o200)}
+    for name, (before, _) in cases.items():
+        (tmp_path / name).write_text("x")
+        os.chmod(tmp_path / name, before)
+    for name, (_, after) in cases.items():
+        private.tighten(tmp_path / name, private.FILE_MODE)
+        assert mode(tmp_path / name) == after, name
+    folder = tmp_path / "ro-dir"
+    folder.mkdir()
+    os.chmod(folder, 0o555)
+    private.tighten(folder, private.DIR_MODE)
+    assert mode(folder) == 0o500
+    os.chmod(folder, 0o700)
+
+
+@posix
+def test_the_cli_makes_old_files_private(loose_umask, capsys):
+    from spectra.cli import main
+
+    lib = Library()
+    backup = lib.backup_to(lib.root.parent / "library-backups" / "20260101-000000") / "library.sqlite3"
+    lib.close()
+    os.chmod(backup, 0o644)  # 以前の版が作ったバックアップ（ライブラリを開くだけでは直らない）
+    os.chmod(backup.parent, 0o755)
+    assert main(["library", "list"]) == 0
+    assert mode(backup) == 0o600 and mode(backup.parent) == 0o700

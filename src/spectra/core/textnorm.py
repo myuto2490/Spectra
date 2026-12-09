@@ -42,6 +42,8 @@ _NOT_WORDS = re.compile(
 )
 # 保護要素で途切れた URL（"https:<x id="0"/>orcid.org<x id="1"/>0000-…"。"//" や "/" が数式として保護される）
 _URL_WITH_TAGS = re.compile(r"(?:https?:|www\.)(?:<[^>]*>|[^\s<>])*", re.IGNORECASE)
+# 保護要素の括弧でまとめたメールアドレス（"{alice, bob}@example.org" の "{" "}" が保護される）
+_EMAIL_WITH_TAGS = re.compile(r"<[^>]*>[^<>@]{0,200}?<[^>]*>\s*@[\w-]+(?:\.[\w-]+)+")
 _WORD = re.compile(r"[A-Za-z]+")
 _ENGLISH_WORD = re.compile(r"\b[a-z]{3,}\b")
 # 数式によく出る、小文字の関数名・略号（英語の文の語としては数えない）
@@ -101,7 +103,7 @@ def looks_like_references(source: str) -> bool:
 
 def _words_part(source: str) -> str:
     """訳す語を数える部分：URL（保護要素で途切れたものも）・DOI・メールアドレス・定型句・タグを除いた文字列。"""
-    return _NOT_WORDS.sub(" ", _TAG.sub(" ", _URL_WITH_TAGS.sub(" ", source)))
+    return _NOT_WORDS.sub(" ", _TAG.sub(" ", _EMAIL_WITH_TAGS.sub(" ", _URL_WITH_TAGS.sub(" ", source))))
 
 
 def needs_translation(source: str) -> bool:
@@ -119,6 +121,10 @@ def needs_translation(source: str) -> bool:
     text = _words_part(source)
     prose = [w for w in _ENGLISH_WORD.findall(text) if w not in _MATH_WORDS]
     if len(prose) < 3:
+        return False
+    # 機能語（of, and, with, are など）のほかに、小文字の語がある。所属（"A and B are with Department of
+    # Physics, University of …"）や人名の並びは、機能語のほかは大文字で始まる語ばかり
+    if not any(w not in _FUNCTION_WORDS for w in prose):
         return False
     words = [w for w in _WORD.findall(text) if len(w) > 1]  # 人名の頭文字（J. K.）は数えない
     if sum(1 for w in words if w[0].islower()) / len(words) >= 0.4:

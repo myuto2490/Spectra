@@ -695,3 +695,114 @@ def test_state_file_from_an_older_version_without_note_keeps_the_note(make_devic
     for d in (a, b):
         got = d.paper(paper.sha256)
         assert got.note == "v0.4 のノート" and not got.note_merged and got.favorite
+
+
+# -- 置き換え先の訳文が届く前に、旧い訳文を消さない（セキュリティー監査の高 3） -------------------------
+
+
+def _translated_on_both(make_device, pdf):
+    """A に一部の訳文（手元にファイルあり）。B が全ページの訳文を作るが、B の書き込みは止めておく。"""
+    a, b = make_device("A"), make_device("B")
+    paper = a.lib.add(pdf(seed=1))[0]
+    roundtrip(a, b)
+    partial = pdf(name="part.pdf", seed=4).read_bytes()
+    a.lib.save_translation(paper.id, partial, translation(paper_id=paper.id, untranslated=3, last_page=0))
+    roundtrip(a, b)
+    full = pdf(name="full.pdf", seed=3).read_bytes()
+    b.storage.hold()
+    bid = b.paper(paper.sha256).id
+    b.lib.save_translation(bid, full, translation(paper_id=bid, untranslated=0, last_page=None))
+    b.sync()
+    return a, b, paper.sha256, partial, full
+
+
+def _own_copy(device: Device, sha: str) -> Path:
+    return device.storage.root / "papers" / sha / f"translated.{device.engine.device.id}.pdf"
+
+
+def test_old_translation_is_kept_until_the_winning_pdf_arrives(make_device, pdf):
+    a, b, sha, partial, full = _translated_on_both(make_device, pdf)
+    b.storage.deliver(lambda p: p.endswith(".json"))  # B の訳文の JSON だけが先に届く
+    a.sync()
+
+    got = a.paper(sha)
+    assert got.translation.untranslated == 3 and got.has_translation_file  # 旧い訳文は、手元にも残る
+    assert _own_copy(a, sha).read_bytes() == partial  # 同期フォルダの A の訳文も残る
+    assert a.engine.fetch(got.id, "translation").read_bytes() == partial
+
+    b.storage.deliver()  # PDF が届いたら、次の同期で置き換える
+    a.sync()
+    got = a.paper(sha)
+    assert got.translation.untranslated == 0 and not got.has_translation_file  # 新しい訳文は、開くときに取得する
+    assert a.engine.fetch(got.id, "translation").read_bytes() == full
+    assert not _own_copy(a, sha).exists()
+
+
+def test_old_translation_is_kept_when_the_winning_pdf_is_incomplete(make_device, pdf):
+    a, b, sha, partial, _ = _translated_on_both(make_device, pdf)
+    b.storage.deliver()
+    pdf_b = _own_copy(b, sha)
+    pdf_b.write_bytes(pdf_b.read_bytes()[: pdf_b.stat().st_size // 2])  # PDF は途中までしか届かない（ハッシュが合わない）
+    a.sync()
+
+    got = a.paper(sha)
+    assert got.translation.untranslated == 3
+    assert a.engine.fetch(got.id, "translation").read_bytes() == partial
+    assert _own_copy(a, sha).read_bytes() == partial
+
+
+# -- 1 件の変な JSON で、同期全体を止めない（セキュリティー監査の中 5） --------------------------------
+
+
+def _rewrite(device: Device, path: str, change) -> None:
+    full = device.storage.root / path
+    obj = json.loads(full.read_text(encoding="utf-8"))
+    change(obj)
+    full.write_text(json.dumps(obj), encoding="utf-8")  # ensure_ascii で、対になっていないサロゲートも書ける
+
+
+def test_json_with_huge_numbers_and_lone_surrogates_does_not_stop_sync(make_device, pdf):
+    a, b = make_device("A"), make_device("B")
+    odd = a.lib.add(pdf(seed=1))[0]
+    a.lib.update_metadata(odd.id, Metadata(title="Synthetic Title"))
+    a.lib.save_translation(odd.id, pdf(name="t.pdf", seed=2).read_bytes(), translation(paper_id=odd.id))
+    other = a.lib.add(pdf(name="other.pdf", seed=5))[0]
+    a.sync()
+    dev = a.engine.device.id
+
+    def paper(obj):
+        obj["file"]["added_at"] = 10**400  # 浮動小数点にできない
+        obj["opened"] = 10**400
+        obj["fields"]["title"][0] = "Synthetic \ud800Title"  # UTF-8 にできない
+
+    def trans(obj):
+        obj["info"]["options"] = {"key\udc00": "v"}
+        obj["info"]["chars"] = 10**400
+
+    _rewrite(a, f"papers/{odd.sha256}/state.{dev}.json", paper)
+    _rewrite(a, f"papers/{odd.sha256}/translation.{dev}.json", trans)
+    b.sync()  # 落ちない
+    b.sync()
+
+    assert b.paper(other.sha256) is not None  # ほかの論文は、いつもどおり届く
+    got = b.paper(odd.sha256)
+    assert got is not None and got.metadata.title == "Synthetic Title"
+    assert got.translation is not None and got.translation.options == {}
+
+
+def test_annotation_with_a_huge_coordinate_is_dropped_alone(make_device, pdf):
+    a, b = make_device("A"), make_device("B")
+    paper = a.lib.add(pdf(seed=1))[0]
+    for _ in range(2):
+        a.lib.add_annotation(paper.id, "highlight", 0, ((10, 10, 50, 20),), quote="quote", color="yellow")
+    a.sync()
+    dev = a.engine.device.id
+
+    def change(obj):
+        first = sorted(obj["items"])[0]
+        obj["items"][first]["quads"] = [[10**400, 0, 1, 1]]
+
+    _rewrite(a, f"papers/{paper.sha256}/annotations.{dev}.json", change)
+    b.sync()
+    b.sync()
+    assert len(b.lib.annotations(b.paper(paper.sha256).id)) == 1  # 壊れた 1 件だけを捨てる

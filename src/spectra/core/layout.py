@@ -531,7 +531,13 @@ def layout(
     base_pitch = max(style.line_pitch, base_size * 1.15)
 
     def attempt(scale: float) -> _Trial:
-        return _trial(atoms, frames, style, base_size * scale, base_pitch * scale, fonts)
+        t = _trial(atoms, frames, style, base_size * scale, base_pitch * scale, fonts)
+        if len(frames) > 1 and (not t.fits or not _reaches_all(t, frames)):
+            # ページ・段をまたぐ段落は、行を枠のまとまりに振り分けても組んでみる（字の大きさを枠の合計で決める）
+            spread = _spread(atoms, frames, t, fonts)
+            if spread is not None:
+                return spread
+        return t
 
     best = attempt(1.0)
     scale = 1.0
@@ -553,13 +559,9 @@ def layout(
         else:
             best, scale = low_trial, lo
 
-    if best.fits and len(frames) > 1:
-        spread = _spread(atoms, frames, best, fonts)
-        if spread is not None:
-            best = spread
-        elif _leaves_blank(best, frames):
-            # 訳文の行が入らない、数行分の枠が残る（その枠の原文は消えて空白になる）。収まらないとして原文を残す
-            best = replace(best, fits=False)
+    if best.fits and len(frames) > 1 and not _reaches_all(best, frames) and _leaves_blank(best, frames):
+        # 訳文の行が入らない、数行分の枠が残る（その枠の原文は消えて空白になる）。収まらないとして原文を残す
+        best = replace(best, fits=False)
     placed, used, placed_runs = _place(best, frames, style)
     line_height = best.size * (ASCENT + DESCENT)
     return LayoutResult(placed, scale * text_scale, best.fits, len(best.lines), used, placed_runs, line_height)
@@ -573,15 +575,17 @@ def _spread(atoms: list[Atom], frames: list[Frame], trial: _Trial, fonts: FontBo
     行数に比例させて組み直す。どう振り分けても空く枠が残るなら None。
     """
     part = _frame_groups(frames, trial.size)
-    used = {part[trial.slots[i][0]] for i in range(min(len(trial.lines), len(trial.slots)))}
     groups: dict[int, list[tuple[int, float]]] = {}
     for slot in trial.slots:
         groups.setdefault(part[slot[0]], []).append(slot)  # 1 行も入らない細い枠（行の切れ端）は含まれない
-    if used >= set(groups):
+    if trial.fits and _reaches_all(trial, frames):
         return trial
     order = sorted(groups)
+    if len(order) < 2:
+        return None
     caps = [len(groups[fi]) for fi in order]
-    for total in range(max(len(trial.lines), len(order)), sum(caps) + 1):
+    first = max(len(trial.lines), len(order))
+    for total in range(first, min(sum(caps), first + 3) + 1):  # 行数より少し多いところまで（行の分け方で 1〜2 行増える）
         for later in (False, True):
             alloc = _allocate(total, caps, later)
             slots = [slot for k, fi in enumerate(order) for slot in groups[fi][: alloc[k]]]
@@ -589,6 +593,13 @@ def _spread(atoms: list[Atom], frames: list[Frame], trial: _Trial, fonts: FontBo
             if t.fits and len(t.lines) > len(slots) - alloc[-1]:
                 return t
     return None
+
+
+def _reaches_all(trial: _Trial, frames: list[Frame]) -> bool:
+    """訳文の行が、行の入る枠のまとまりすべてに 1 行以上入っているか。"""
+    part = _frame_groups(frames, trial.size)
+    used = {part[trial.slots[i][0]] for i in range(min(len(trial.lines), len(trial.slots)))}
+    return used >= {part[fi] for fi, _ in trial.slots}
 
 
 def _frame_groups(frames: list[Frame], size: float) -> list[int]:

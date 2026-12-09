@@ -3,6 +3,7 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .venv/
+.venv-*/
 venv/
 .pytest_cache/
 .ruff_cache/
@@ -24,3 +25,12 @@ Thumbs.db
 # Local test material (do not commit third-party papers)
 samples/
 *.translated.pdf
+
+# 秘密の情報・ログ（コミットしない）
+.env
+.env.*
+*.log
+
+# 配布物（リリースの手順の予行などで作るもの）
+out/
+*.dmg

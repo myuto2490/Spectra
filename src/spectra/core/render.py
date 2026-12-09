@@ -176,6 +176,7 @@ class PageGeometry:
         self.others: list[Rect] = list(pa.figure_rects) + list(pa.table_rects)
         page_area = page.rect.width * page.rect.height
         self.others += [r for r in pa.drawing_rects if rect_area(r) < page_area * 0.5]
+        self.others += _image_rules(page)
         xs = [b[1] for b in self.blocks if (b[1][2] - b[1][0]) > 0]
         if xs:
             self.content: Rect = (
@@ -193,6 +194,21 @@ class PageGeometry:
         # 自分を内包する背景の枠などは障害物ではない
         result += [r for r in self.others if rect_area(rect_intersect(r, own)) <= 0]
         return result
+
+
+def _image_rules(page: pymupdf.Page) -> list[Rect]:
+    """細長い画像で描いた罫線（dvips などが 1×1 の画像を引き伸ばして描く、表の枠の線）の範囲。"""
+    try:
+        infos = page.get_image_info()
+    except Exception:
+        return []
+    out = []
+    for info in infos:
+        x0, y0, x1, y1 = info["bbox"]
+        w, h = x1 - x0, y1 - y0
+        if min(w, h) <= 1.5 and max(w, h) >= 8:
+            out.append((x0, y0, x1, y1))
+    return out
 
 
 def _two_columns(pa: PageAnalysis, content: Rect) -> tuple[float, float] | None:
@@ -239,10 +255,19 @@ def _expand(region: Region, geo: PageGeometry, own_blocks: set[int], horizontal:
         below = [
             max(o[1], y1) for o in obstacles if o[3] > y1 + 0.5 and o[1] > y0 + 0.5 and o[0] < x1 - 0.5 and o[2] > x0 + 0.5
         ]
+        # 枠の下端に重なる横線（表の罫線・囲みの下の線）。枠と重なるので障害物から外れるが、
+        # 枠の幅いっぱいに引かれていれば、その線より下へは広げない（訳文が線をまたがないように）
+        below += [y1 for o in geo.others if _closes_below(o, x0, y0, x1, y1)]
         bottom = min(below + [geo.content[3] + 0.5])
         limit = y1 + region.style.line_pitch * 3
         y1 = max(y1, min(bottom - size * 0.5, limit))
     return (x0, y0, x1, y1)
+
+
+def _closes_below(o: Rect, x0: float, y0: float, x1: float, y1: float) -> bool:
+    """o が、枠 (x0, y0, x1, y1) の下端に重なり、枠の幅いっぱいに引かれた細い横線か。"""
+    thin = o[3] - o[1] <= 1.5
+    return thin and o[1] > y0 + 0.5 and y1 - 1.5 <= o[3] <= y1 + 0.5 and o[0] <= x0 + 1.0 and o[2] >= x1 - 1.0
 
 
 class Renderer:
@@ -320,6 +345,7 @@ class Renderer:
         below = list(geo.obstacles(own, r.rect))
         below += [o for sid, o in self._translated_rects(r.page) if sid != seg.id]
         below += [o.rect for k, o in enumerate(seg.regions) if k != index and o.page == r.page]
+        below += [o for o in geo.others if _closes_below(o, x0, y0, x1, y1)]  # 枠の下端の罫線より下にははみ出さない
         tops = [o[1] for o in below if min(x1, o[2]) - max(x0, o[0]) > 1 and o[3] > y1 and o[1] > y0]
         bottom = min(tops + [geo.page_rect[3]])
         return max(0.0, bottom - y1)

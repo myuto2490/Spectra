@@ -11,6 +11,7 @@ import httpx
 from . import _http
 from .errors import LookupFailed
 from .identifiers import normalize_doi
+from .markup import strip_markup
 from .metadata import clean_text
 from .models import Author, Metadata
 
@@ -33,10 +34,10 @@ def fetch(doi: str, client: httpx.Client) -> Metadata | None:
 
 def parse(msg: dict) -> Metadata:
     return Metadata(
-        title=clean_text(_first(msg.get("title"))),
+        title=_text(_first(msg.get("title"))),
         authors=[_author(a) for a in msg.get("author") or [] if a.get("family") or a.get("name")],
         year=_year(msg),
-        venue=clean_text(_first(msg.get("container-title"))),
+        venue=_text(_first(msg.get("container-title"))),
         volume=str(msg.get("volume") or ""),
         issue=str(msg.get("issue") or ""),
         pages=str(msg.get("page") or "").replace("--", "-"),
@@ -52,6 +53,11 @@ def strip_jats(text: str) -> str:
     return clean_text(html.unescape(_TAG.sub(" ", _JATS_TITLE.sub(" ", text))))
 
 
+def _text(value: str) -> str:
+    """Crossref の文字列（題名などは "CO<sub>2</sub>" のように書式のタグを含むことがある）を、表示できる形にする。"""
+    return strip_markup(clean_text(value))
+
+
 def _first(value) -> str:
     if isinstance(value, list):
         return str(value[0]) if value else ""
@@ -60,8 +66,8 @@ def _first(value) -> str:
 
 def _author(raw: dict) -> Author:
     if raw.get("family"):
-        return Author(clean_text(raw["family"]), clean_text(raw.get("given") or ""))
-    return Author(clean_text(raw["name"]))  # 団体著者
+        return Author(_text(raw["family"]), _text(raw.get("given") or ""))
+    return Author(_text(raw["name"]))  # 団体著者
 
 
 def _year(msg: dict) -> int | None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -13,6 +14,7 @@ from .metadata import clean_text
 from .models import Author, Metadata
 
 API = "https://export.arxiv.org/api/query"
+_YEAR = re.compile(r"[0-9]{4}", re.ASCII)
 NS = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 
 
@@ -24,6 +26,9 @@ def fetch(arxiv_id: str, client: httpx.Client) -> Metadata | None:
 
 
 def parse(xml: str, arxiv_id: str) -> Metadata | None:
+    # arXiv の Atom 応答に DTD は無い。DOCTYPE・ENTITY を含む応答は解析せずに断る（実体の展開をさせない）
+    if "<!DOCTYPE" in xml.upper() or "<!ENTITY" in xml.upper():
+        raise LookupFailed("arXiv の応答を解釈できません")
     try:
         root = ET.fromstring(xml)
     except ET.ParseError as e:
@@ -38,7 +43,7 @@ def parse(xml: str, arxiv_id: str) -> Metadata | None:
     return Metadata(
         title=clean_text(entry.findtext("atom:title", "", NS)),
         authors=[_author(a.findtext("atom:name", "", NS)) for a in entry.findall("atom:author", NS)],
-        year=int(published[:4]) if published[:4].isdigit() else None,
+        year=int(published[:4]) if _YEAR.fullmatch(published[:4]) else None,
         venue=clean_text(entry.findtext("arxiv:journal_ref", "", NS)) or "arXiv",
         doi=normalize_doi(entry.findtext("arxiv:doi", "", NS)),
         arxiv_id=arxiv_id,

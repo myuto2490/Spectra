@@ -28,7 +28,7 @@ def fetch(doi: str, client: httpx.Client) -> Metadata | None:
     try:
         msg = r.json()["message"]
         return parse(msg)
-    except (ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError) as e:
         # 形の違う応答（項目の型が想定と違うなど）も、落とさずに照会の失敗として扱う
         raise LookupFailed("Crossref の応答を解釈できません") from e
 

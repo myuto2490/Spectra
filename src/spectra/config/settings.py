@@ -76,7 +76,7 @@ class Settings:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return cls()
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):  # 深すぎる入れ子の JSON も、読めないファイルとして扱う
             log.warning("settings file is unreadable, using defaults: %s", path, exc_info=True)
             return cls()
         return cls.from_dict(raw if isinstance(raw, dict) else {})

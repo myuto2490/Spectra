@@ -574,11 +574,26 @@ def two_computers(tmp_path, monkeypatch, cloud):
 
 
 def _sync_b(app, w):
+    """B で 1 回同期し、その同期が終わって画面に反映されるまで待つ。
+
+    窓を作ると、起動時の同期（configure）や、窓が前面に来たときの同期がすでに走っている。その途中で sync_now を
+    呼ぶと「終わってからもう一度」になり、先に届く synced は、ほかのパソコンの変更を読む前の、起動時の同期のもの。
+    それを待つだけだと、頼んだ同期がまだ終わっていないことがある（遅い実行機でまれに落ちていた）。
+    そこで、走っている同期が終わるのを待ってから始め、頼んだ同期の synced と、続けて走る同期が終わるのを待つ。
+    ほかのパソコンの変更（remoteChanged）は、同じ同期の synced より先に GUI のスレッドへ届く。
+    """
+    assert pump(app, 30, until=lambda: not w.sync._running), "起動時の同期が終わらない"
     done = []
-    w.sync.synced.connect(lambda r: done.append(r))
-    w.sync.sync_now()
-    assert pump(app, 10, until=lambda: bool(done)), "同期が終わらない"
-    pump(app, 0.2)
+
+    def on_synced(report):
+        done.append(report)
+
+    w.sync.synced.connect(on_synced)
+    try:
+        w.sync.sync_now()
+        assert pump(app, 30, until=lambda: bool(done) and not w.sync._running), "同期が終わらない"
+    finally:
+        w.sync.synced.disconnect(on_synced)
     return done[-1]
 
 

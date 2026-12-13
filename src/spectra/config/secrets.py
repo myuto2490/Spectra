@@ -74,7 +74,7 @@ class SecretStore:
         if use_keyring is None:
             # SPECTRA_HOME で保存先を切り替えているとき（テスト・ポータブル運用）は、
             # OS の資格情報ストアにある普段のキーを読み書きしない
-            use_keyring = not os.environ.get("SPECTRA_HOME")
+            use_keyring = not os.environ.get("SPECTRA_HOME") and not paths.under_test()  # テストでは本物のキーチェーンに触れない
         self._keyring = self._init_keyring() if use_keyring else None
         # 読み出したキーはアプリを閉じるまで覚えておく（キーチェーンへの問い合わせを起動ごとに 1 回にする）
         self._cache: dict[str, str] = {}

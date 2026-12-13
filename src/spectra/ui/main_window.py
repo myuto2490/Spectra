@@ -71,6 +71,7 @@ from ..translate.service import PartialTranslationError
 from . import icons, theme, worker
 from .about import AboutDialog
 from .annotation_popover import AnnotationPopover, UndoBar
+from .bib_autoexport import BibAutoExporter
 from .export_dialog import ExportDialog, suffix_for
 from .fulltext_controller import FulltextController
 from .inspector import Inspector
@@ -129,6 +130,7 @@ class MainWindow(QMainWindow):
         self.lookups = LookupQueue(self.library, self)
         self.sync = SyncController(self.settings, self.library, sync_engine_factory, self)
         self.fulltext = FulltextController(self.settings, self.library, self)
+        self.bib_export = BibAutoExporter(self.settings, self.library, self)  # BibTeX の自動書き出し（ui/bib_autoexport.py）
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(QSize(980, 640))
         self.setAcceptDrops(True)
@@ -178,6 +180,8 @@ class MainWindow(QMainWindow):
         self.sync.synced.connect(self._on_synced)
         # 同期は合図を出さずにライブラリを変えるので、同期・取得の後にも本文の索引の差分を取る
         self.sync.synced.connect(lambda _r: self.fulltext.schedule())
+        self.sync.synced.connect(self.bib_export.schedule)
+        self.bib_export.failed.connect(self._set_status)
         self.fulltext.resultsReady.connect(self._on_fulltext_results)
         self.fulltext.progressChanged.connect(self._refresh_index_status)
         self.library_view.indexCancelRequested.connect(self.fulltext.cancel)
@@ -1916,6 +1920,7 @@ class MainWindow(QMainWindow):
         dlg.settingsChanged.connect(lambda: self._on_settings_changed(True))
         dlg.appearanceChanged.connect(self.apply_appearance)
         dlg.lookupChanged.connect(self._on_lookup_setting)
+        dlg.bibAutoExportChanged.connect(self.bib_export.settings_changed)
         dlg.show_tab(tab)
         if focus == "device_name":
             dlg.sync_page.focus_device_name()
@@ -1978,6 +1983,7 @@ class MainWindow(QMainWindow):
         self.library_view.library = self.library
         self.lookups.library = self.library
         self.sync.rebind(self.library)
+        self.bib_export.rebind(self.library)
         self.library_view.reload()
         self._refresh_sync_status()
         self._update_state()
@@ -2434,6 +2440,7 @@ class MainWindow(QMainWindow):
         self._unlisten()
         self.sync.close()
         self.fulltext.close()
+        self.bib_export.close()
 
     def show_again(self) -> None:
         """Dock のアイコンを押したときなど、隠れているウィンドウを出す。"""

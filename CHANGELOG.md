@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-13
+
 ### 修正
 
 - macOS で、ウィンドウの赤い丸（閉じる）を押すと、Spectra 自体が終了していたのを直しました。Mac のほかのアプリと同じように、赤い丸ではウィンドウを隠すだけにし、翻訳や同期は裏で続けます。Dock のアイコンを押すとウィンドウが出ます。Cmd+Q・メニューの「終了」・Dock の「終了」では、これまでどおり終了します（翻訳中は確認が出ます）。**この変更は macOS 版だけです。Windows 版・Linux 版を使っている方には、影響がありません**（動きも、データの形式も変わりません）
@@ -330,7 +332,7 @@
 **コマンドラインツール**
 - `spectra translate` / `spectra estimate` / `spectra key`
 
-[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.0.1...HEAD
 [0.1.0]: https://github.com/myuto2490/Spectra/releases/tag/v0.1.0
 [0.1.1]: https://github.com/myuto2490/Spectra/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/myuto2490/Spectra/compare/v0.1.1...v0.1.2
@@ -351,3 +353,4 @@
 [0.5.1]: https://github.com/myuto2490/Spectra/compare/v0.5.0...v0.5.1
 [0.5.2]: https://github.com/myuto2490/Spectra/compare/v0.5.1...v0.5.2
 [1.0.0]: https://github.com/myuto2490/Spectra/compare/v0.5.2...v1.0.0
+[1.0.1]: https://github.com/myuto2490/Spectra/compare/v1.0.0...v1.0.1

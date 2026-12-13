@@ -71,6 +71,7 @@ from ..translate.service import PartialTranslationError
 from . import icons, theme, worker
 from .about import AboutDialog
 from .annotation_popover import AnnotationPopover, UndoBar
+from .duplicates_dialog import show_duplicates
 from .export_dialog import ExportDialog, suffix_for
 from .fulltext_controller import FulltextController
 from .inspector import Inspector
@@ -591,6 +592,7 @@ class MainWindow(QMainWindow):
         self.act_lookup = act("書誌情報を取得し直す", lambda: self._lookup(self.library_view.selected_ids(), ask=True))
         self.act_bibtex = act("BibTeX をコピー", lambda: self.copy_bibtex(self.library_view.selected_ids()), f"{mod}+Shift+C")
         self.act_new_collection = act("新しいコレクション…", self.library_view.create_collection, f"{mod}+Shift+N")
+        self.act_duplicates = act("重複の候補を探す…", lambda: show_duplicates(self.library, self))
         # 削除のショートカットは検索欄の文字の削除と重ならないよう、一覧にフォーカスがあるときだけ効かせる
         self.act_remove = QAction("ライブラリから削除…", self)
         self.act_remove.setShortcuts([QKeySequence(f"{mod}+Backspace"), QKeySequence(QKeySequence.StandardKey.Delete)])
@@ -603,7 +605,7 @@ class MainWindow(QMainWindow):
         lib.addSeparator()
         lib.addAction(self.act_new_collection)
         lib.addSeparator()
-        lib.addAction(self.act_remove)
+        lib.addActions([self.act_duplicates, self.act_remove])
 
         tr = mb.addMenu("翻訳")
         self.act_translate = act("翻訳を開始", self.start_translation, f"{mod}+Return")

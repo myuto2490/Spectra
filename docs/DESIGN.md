@@ -344,7 +344,7 @@ library/
 
 **重複の検出と統合**（`library/duplicates.py`・`ui/duplicates_dialog.py`。「ライブラリ」→「重複の候補を探す…」）
 
-- **候補**（`find_duplicate_groups`）: ゴミ箱にない論文を、同じ DOI・同じ arXiv ID・同じ（正規化した題名, 年）のどれかで束ねる（union-find）。題名は書式のタグを除き、NFKC・casefold して記号と空白を取り除いて比べる。正規化した題名が 10 字（`MIN_TITLE_CHARS`）より短い論文は、題名では束ねない（"Introduction" などの取り違えを避ける）。
+- **候補**（`find_duplicate_groups`）: ゴミ箱にない論文を、同じ DOI・同じ arXiv ID・同じ（正規化した題名, 年）のどれかで束ねる（union-find）。題名は書式のタグを除き、NFKC・casefold して記号と空白を取り除いて比べる。正規化した題名が 10 字（`MIN_TITLE_CHARS`）より短い論文は、題名では束ねない（短い題名どうしの取り違えを避ける）。
   - arXiv が付ける DOI（`10.48550/arXiv.…`）は、DOI ではなく arXiv ID として比べる（`identifiers`）。プレプリントの arXiv DOI と出版版の雑誌の DOI を、DOI の食い違いにしないため。
   - 束ねるたびに、グループの DOI・arXiv ID の集合を持ち回り、両方が空でなく食い違う 2 つのグループは束ねない。連鎖（c と d が DOI、d と e が題名で一致し、e は別の DOI）でも、c と e は同じグループに入らない（雑誌名を題名として読んだ PDF などで、別の論文を束ねないため）。
   - 2 本以上のグループだけを、追加の新しいグループから返す。グループの中は、残す候補として勧める順（`rank_keepers`: 訳文がある → 注釈が多い → ノートが長い → 追加が古い）に並べ、先頭を既定にする。

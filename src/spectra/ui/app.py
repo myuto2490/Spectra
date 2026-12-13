@@ -133,6 +133,16 @@ def main() -> int:
         window.refresh_theme()
 
     app.styleHints().colorSchemeChanged.connect(on_scheme_changed)
+    if sys.platform == "darwin":
+        # 赤い丸でウィンドウを隠したあと、Dock のアイコンを押したら、ウィンドウを出す
+        from PySide6.QtCore import Qt
+
+        def on_state(state) -> None:
+            if state == Qt.ApplicationState.ApplicationActive:
+                window.show_again()
+
+        app.applicationStateChanged.connect(on_state)
+        app.setQuitOnLastWindowClosed(False)  # 隠しているあいだも、アプリは終了しない
     window.show()
     # コマンドラインや「このアプリで開く」で渡された PDF を開く
     for arg in sys.argv[1:]:
@@ -140,6 +150,7 @@ def main() -> int:
             window.open_file(Path(arg))
             break
     code = app.exec()
+    window.finalize()  # ウィンドウを隠したまま終了したときの後始末
     _shutdown(app, window)
     return code
 

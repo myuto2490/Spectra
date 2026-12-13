@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -122,6 +123,8 @@ class MainWindow(QMainWindow):
         self.cache = TranslationCache(paths.translation_cache_file())
         self.library = library or Library()
         self._library_lost = False  # バックアップから戻した後に、ライブラリを開き直せなかった（終了する）
+        self._quitting = False  # 終了の操作（Cmd+Q・メニューの「終了」・Dock の「終了」）を受けた
+        self._finalized = False  # 終了の後始末（保存・同期の停止）を済ませた
         self.queue = TranslationQueue(self._run_translation, self)
         self.lookups = LookupQueue(self.library, self)
         self.sync = SyncController(self.settings, self.library, sync_engine_factory, self)
@@ -578,7 +581,7 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.act_close)
         file_menu.addSeparator()
         file_menu.addAction(act("設定…", lambda: self.show_settings(), QKeySequence.StandardKey.Preferences, QAction.MenuRole.PreferencesRole))
-        file_menu.addAction(act("終了", self.close, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole))
+        file_menu.addAction(act("終了", self.quit_app, QKeySequence.StandardKey.Quit, QAction.MenuRole.QuitRole))
 
         lib = mb.addMenu("ライブラリ")
         self.act_find = act("検索", self.focus_search, QKeySequence.StandardKey.Find)
@@ -2322,7 +2325,32 @@ class MainWindow(QMainWindow):
         else:
             self.library_view.table.setFocus()
 
+    def quit_app(self) -> None:
+        """メニューの「終了」。macOS でも、ウィンドウを隠さずに終了する。"""
+        self._quitting = True
+        self.close()
+        if not self._finalized:  # 確認で「キャンセル」を選んだ
+            self._quitting = False
+
+    def _hides_on_close(self, event) -> bool:
+        """macOS の赤い丸（閉じる）は、ウィンドウを隠すだけでアプリは終了しない（Cmd+Q・Dock の「終了」で終了する）。
+
+        赤い丸の操作だけが spontaneous な閉じる要求で、メニューや Cmd+Q・Dock の「終了」は、そうでない要求になる。
+        翻訳・同期・全文検索の処理は、ウィンドウを隠しても続く。
+        """
+        return (
+            _is_mac()
+            and event.spontaneous()
+            and not self._quitting
+            and not self._library_lost
+        )
+
     def closeEvent(self, event) -> None:
+        if self._hides_on_close(event):
+            event.ignore()
+            self._save_state()
+            self.hide()
+            return
         if self._busy():
             waiting = len(self.queue.pending())
             box = QMessageBox(self)
@@ -2336,13 +2364,15 @@ class MainWindow(QMainWindow):
             if box.clickedButton() is not quit_btn:
                 event.ignore()
                 return
-            self.queue.cancel_all()
+        self.finalize()
+        super().closeEvent(event)
+        QApplication.quit()  # macOS では、最後のウィンドウを閉じても終了しない設定にしているので、ここで終わらせる
+
+    def _save_state(self) -> None:
+        """ノート・ウィンドウの位置・読んでいた位置を保存する（隠すときと終了のときに呼ぶ）。"""
         if not self._library_lost:  # ライブラリを開き直せなかったときは、閉じた DB に書かない
             self.side_panel.flush_note()
             self.library_view.side_panel.flush_note()
-        self._unlisten()
-        self.sync.close()
-        self.fulltext.close()
         self.settings.window = {
             "geometry": bytes(self.saveGeometry().toBase64()).decode(),
             "inspector": self.inspector_btn.isChecked(),
@@ -2351,7 +2381,33 @@ class MainWindow(QMainWindow):
         }
         self._remember_reading()
         self.settings.save()
-        super().closeEvent(event)
+
+    def finalize(self) -> None:
+        """終了の後始末。翻訳を止め、保存して、同期と全文検索を閉じる。2 回目からは何もしない。
+
+        ウィンドウを隠したまま Dock の「終了」で終わるときは、closeEvent が呼ばれないので、アプリの終了後にも呼ぶ。
+        """
+        if self._finalized:
+            return
+        self._finalized = True
+        if self._busy():
+            self.queue.cancel_all()
+        self._save_state()
+        self._unlisten()
+        self.sync.close()
+        self.fulltext.close()
+
+    def show_again(self) -> None:
+        """Dock のアイコンを押したときなど、隠れているウィンドウを出す。"""
+        if self._finalized or self._quitting or self.isVisible():
+            return
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+
+def _is_mac() -> bool:
+    return sys.platform == "darwin"
 
 
 def _elide(text: str, n: int) -> str:

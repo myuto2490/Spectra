@@ -10,7 +10,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +66,10 @@ def sync_root(settings: Settings) -> Path:
     return Path(settings.sync_folder) / FOLDER_NAME
 
 
+class SyncBusy(SyncError):
+    """同期の途中で、決めた時間までに終わらなかった（一時停止できなかった）。"""
+
+
 class SyncController(QObject):
     stateChanged = Signal()
     remoteChanged = Signal(object)  # list[RemoteChange]
@@ -87,6 +92,7 @@ class SyncController(QObject):
         self.last_report = None
         self._running = False
         self._again = False
+        self._paused = 0  # paused() の入れ子の数（0 でなければ、同期を始めない）
         self._sync_task: worker.Task | None = None
         self._sync_done = threading.Event()  # 同期のワーカーが終わったら set（閉じるときに待つ）
         self._sync_done.set()
@@ -181,9 +187,28 @@ class SyncController(QObject):
 
     # -- 同期 ------------------------------------------------------------------
 
+    @contextmanager
+    def paused(self, wait: float = 10.0) -> Iterator[None]:
+        """同期を止めた間に行う（裏の同期と重なると、結果が上書きされうる操作のため）。
+
+        実行中の同期があれば、キャンセルして（_stop_engine と同じ）、止まるまで最大 wait 秒待つ（止まらなければ
+        SyncBusy、何もしない）。間に来た同期の要求は始めず、抜けたら sync_now を呼ぶ。UI のスレッドから使う。
+        """
+        self._paused += 1
+        try:
+            if self._running and self._sync_task is not None:
+                self._sync_task.cancel()  # 終わるのを待つと UI が固まるので、止めてから待つ（抜けたら同期し直す）
+            if not self._sync_done.wait(wait):
+                raise SyncBusy()
+            yield
+        finally:
+            self._paused -= 1
+            if not self._paused:
+                self.sync_now()
+
     def sync_now(self) -> None:
-        """裏で同期する。同期中に呼ばれたら、終わってからもう一度だけ行う。"""
-        if self.engine is None:
+        """裏で同期する。同期中に呼ばれたら、終わってからもう一度だけ行う。一時停止中は始めない。"""
+        if self.engine is None or self._paused:
             return
         if self._running:
             self._again = True
@@ -222,6 +247,8 @@ class SyncController(QObject):
         if self.engine is None or isinstance(err, CancelledError):
             if self.engine is not None:
                 self._set_state(IDLE)
+                if self._again:  # paused() でキャンセルした後に頼まれた同期
+                    self.sync_now()
             return
         log.warning("sync failed: %s", err)
         self._set_state(UNAVAILABLE if isinstance(err, SyncUnavailable) else ERROR, err)

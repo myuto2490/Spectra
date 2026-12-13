@@ -500,6 +500,10 @@ class LibraryView(QWidget):
         rows = self.table.selectionModel().selectedRows()
         return [self.proxy.data(r, PaperIdRole) for r in sorted(rows, key=lambda r: r.row())]
 
+    def visible_ids(self) -> list[int]:
+        """いま一覧に出ている論文（検索・コレクションで絞った結果）を、並んでいる順に。"""
+        return [self.proxy.index(r, 0).data(PaperIdRole) for r in range(self.proxy.rowCount())]
+
     def selected_papers(self) -> list[Paper]:
         return [p for p in (self.model.paper(i) for i in self.selected_ids()) if p is not None]
 

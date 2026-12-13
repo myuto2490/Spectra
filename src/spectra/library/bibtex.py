@@ -30,7 +30,32 @@ def cite_key(paper: Paper) -> str:
     return key or f"paper{paper.id}"
 
 
-def to_bibtex(paper: Paper) -> str:
+def to_bibtex_many(papers: list[Paper]) -> str:
+    """複数の論文を、空行で区切って並べる。引用キーが重なったら、後の方に a・b・c… を付けて区別する
+    （同じ著者・年・題名の最初の語になる論文は、珍しくない）。"""
+    used: set[str] = set()
+    entries: list[str] = []
+    for paper in papers:
+        key = base = cite_key(paper)
+        n = 0
+        while key.lower() in used:  # BibTeX はキーの大文字小文字を区別しない
+            n += 1
+            key = f"{base}{_suffix(n)}"
+        used.add(key.lower())
+        entries.append(to_bibtex(paper, key))
+    return "\n".join(entries)
+
+
+def _suffix(n: int) -> str:
+    """1 → a、26 → z、27 → aa"""
+    out = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        out = chr(97 + r) + out
+    return out
+
+
+def to_bibtex(paper: Paper, key: str | None = None) -> str:
     """書誌情報は PDF・Crossref・ほかの端末から来るので、どの項目も TeX の命令や波括弧として働かない形にして書く。"""
     md = paper.metadata
     is_article = bool(md.venue and md.venue != "arXiv" and (md.volume or md.doi))
@@ -49,7 +74,7 @@ def to_bibtex(paper: Paper) -> str:
         fields += [("eprint", _verbatim(md.arxiv_id)), ("archivePrefix", "arXiv")]
     fields.append(("url", _verbatim(md.url)))
     body = ",\n".join(f"  {name} = {{{value}}}" for name, value in fields if value)
-    return f"@{'article' if is_article else 'misc'}{{{cite_key(paper)},\n{body}\n}}\n"
+    return f"@{'article' if is_article else 'misc'}{{{key or cite_key(paper)},\n{body}\n}}\n"
 
 
 def _plain(text: str) -> str:

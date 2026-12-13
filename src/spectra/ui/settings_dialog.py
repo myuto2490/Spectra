@@ -33,7 +33,7 @@ from ..config import fonts as font_store
 from ..config import paths
 from ..config.quota import QuotaBook
 from ..config.secrets import SecretStore, default_label, slot
-from ..config.settings import MAX_KEYS, Settings
+from ..config.settings import MAX_KEYS, Settings, clean_bib_autoexport_path
 from ..errors import SpectraError
 from ..library.fulltext import (
     BROKEN,
@@ -323,6 +323,9 @@ def _scrollable(page: QWidget) -> QScrollArea:
     return scroll
 
 
+BIB_PATH_WIDTH = 320  # BibTeX の自動書き出しの保存先の表示幅（px）
+
+
 class SettingsDialog(QDialog):
     keysChanged = Signal()
     settingsChanged = Signal()
@@ -330,6 +333,7 @@ class SettingsDialog(QDialog):
     lookupChanged = Signal(bool)  # 書誌情報の照会のオン・オフ
     syncChanged = Signal()  # 同期の接続・解除・オン/オフ
     restoreBackupRequested = Signal(object)  # 同期前の状態に戻す（バックアップのパス）
+    bibAutoExportChanged = Signal()  # BibTeX の自動書き出しの保存先が変わった（空ならオフ）
 
     def __init__(
         self,
@@ -669,6 +673,7 @@ class SettingsDialog(QDialog):
         self.metadata_lookup.toggled.connect(self._on_lookup_toggle)
         lookup.add_row("インターネットで書誌情報を取得する", self.metadata_lookup)
         lay.addWidget(lookup)
+        lay.addWidget(self._bib_autoexport_group())
 
         updates = FormGroup(
             "アップデート",
@@ -712,6 +717,70 @@ class SettingsDialog(QDialog):
         lay.addStretch(1)
         # 項目が多くダイアログの高さに収まらないので、行を潰さずにスクロールさせる
         return _scrollable(page)
+
+    # -- BibTeX の自動書き出し ------------------------------------------------------
+
+    def _bib_autoexport_group(self) -> QWidget:
+        group = FormGroup(
+            "BibTeX の自動書き出し",
+            "保存先を選ぶと、ゴミ箱にない論文すべての書誌情報を .bib のファイルに書き出し、"
+            "論文の追加・書誌情報の編集・削除・同期のたびに自動で書き直します。LaTeX の文献ファイルとして使えます。",
+        )
+        self.bib_path_info = label("", "secondary")
+        self.bib_choose_btn = button("選ぶ…")
+        self.bib_choose_btn.clicked.connect(self._choose_bib_path)
+        self.bib_off_btn = button("オフにする")
+        self.bib_off_btn.clicked.connect(lambda: self._set_bib_path(""))
+        row = QWidget()
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.bib_path_info)
+        rl.addWidget(self.bib_choose_btn)
+        rl.addWidget(self.bib_off_btn)
+        group.add_row("保存先", row)
+        self._refresh_bib_path()
+        return group
+
+    def _refresh_bib_path(self) -> None:
+        path = self.settings.bib_autoexport_path
+        # 表示ではホームを「~」に（スクリーンショットにユーザー名が写らないように）。元のパスはツールチップに
+        shown = home_to_tilde(path) if path else "オフ"
+        # 長いパスは真ん中を省き、ボタンを押し出さない
+        self.bib_path_info.setText(self.bib_path_info.fontMetrics().elidedText(shown, Qt.TextElideMode.ElideMiddle, BIB_PATH_WIDTH))
+        self.bib_path_info.setToolTip(plain_tooltip(path) if path else "")
+        self.bib_off_btn.setEnabled(bool(path))
+
+    def _choose_bib_path(self) -> None:
+        current = self.settings.bib_autoexport_path
+        start = current or str(Path(self.settings.last_save_dir or Path.home()) / "library.bib")
+        path, _ = QFileDialog.getSaveFileName(self, "BibTeX の自動書き出しの保存先", start, "BibTeX (*.bib)")
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".bib":
+            target = target.with_suffix(".bib")
+            # 保存のダイアログが上書きを確かめたのは、拡張子を補う前の名前。補った後の名前のファイルがあれば、ここで確かめる
+            if target.exists() and not self._confirm_replace_bib(target):
+                return
+        self._set_bib_path(str(target))
+
+    def _confirm_replace_bib(self, target: Path) -> bool:
+        answer = QMessageBox.question(
+            self,
+            "ファイルを置き換えますか？",
+            f"{home_to_tilde(str(target))} はすでにあります。ライブラリの書誌情報で書き直します。",
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _set_bib_path(self, path: str) -> None:
+        path = clean_bib_autoexport_path(path)
+        if path != self.settings.bib_autoexport_path:
+            self.settings.bib_autoexport_path = path
+            self.settings.save()
+            self._refresh_bib_path()
+        elif not path:
+            return
+        self.bibAutoExportChanged.emit()  # 同じ保存先を選び直したときも、すぐに書き直す（失敗の知らせもやり直す）
 
     # -- 本文検索 --------------------------------------------------------------
 

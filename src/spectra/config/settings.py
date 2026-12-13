@@ -65,6 +65,8 @@ class Settings:
     reading_state: dict = field(default_factory=dict)
     last_open_dir: str = ""
     last_save_dir: str = ""
+    # BibTeX の自動書き出しの保存先（.bib の絶対パス）。空ならオフ。ライブラリが変わるたびに書き直す
+    bib_autoexport_path: str = ""
     window: dict = field(default_factory=dict)
     schema: int = SCHEMA_VERSION
 
@@ -153,6 +155,7 @@ class Settings:
         if self.side_panel_tab not in SIDE_PANEL_TABS:
             self.side_panel_tab = "details"
         self.reading_state = _clean_reading_state(self.reading_state)
+        self.bib_autoexport_path = clean_bib_autoexport_path(self.bib_autoexport_path)
         self.schema = max(self.schema, SCHEMA_VERSION)  # 新しい版の schema は下げない
 
     # -- API キーの目録・読書の位置 ----------------------------------------------------
@@ -234,6 +237,26 @@ def _clean_keys(raw) -> list[dict]:
         seen.add(key_id)
         out.append({"id": key_id, "provider": provider, "label": label})
     return out[:MAX_KEYS]
+
+
+MAX_PATH_CHARS = 4096
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def clean_bib_autoexport_path(value: str) -> str:
+    """BibTeX の自動書き出しの保存先として使える値か確かめる。使えなければ空（オフ）。
+
+    書き直すのは、拡張子が .bib の、絶対パスのファイルだけ（設定ファイルが書き換えられても、別のファイルを上書きしない）。
+    """
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if not value or len(value) > MAX_PATH_CHARS or _CONTROL_CHARS.search(value):
+        return ""
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() != ".bib":
+        return ""
+    return value
 
 
 def _clean_reading_state(raw) -> dict:

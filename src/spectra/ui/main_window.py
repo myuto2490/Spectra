@@ -71,6 +71,7 @@ from ..translate.service import PartialTranslationError
 from . import icons, theme, worker
 from .about import AboutDialog
 from .annotation_popover import AnnotationPopover, UndoBar
+from .bib_autoexport import BibAutoExporter
 from .duplicates_dialog import show_duplicates
 from .export_dialog import ExportDialog, suffix_for
 from .fulltext_controller import FulltextController
@@ -130,6 +131,7 @@ class MainWindow(QMainWindow):
         self.lookups = LookupQueue(self.library, self)
         self.sync = SyncController(self.settings, self.library, sync_engine_factory, self)
         self.fulltext = FulltextController(self.settings, self.library, self)
+        self.bib_export = BibAutoExporter(self.settings, self.library, self)  # BibTeX の自動書き出し（ui/bib_autoexport.py）
         self.setWindowTitle(APP_NAME)
         self.setMinimumSize(QSize(980, 640))
         self.setAcceptDrops(True)
@@ -179,6 +181,8 @@ class MainWindow(QMainWindow):
         self.sync.synced.connect(self._on_synced)
         # 同期は合図を出さずにライブラリを変えるので、同期・取得の後にも本文の索引の差分を取る
         self.sync.synced.connect(lambda _r: self.fulltext.schedule())
+        self.sync.synced.connect(self.bib_export.schedule)
+        self.bib_export.failed.connect(self._set_status)
         self.fulltext.resultsReady.connect(self._on_fulltext_results)
         self.fulltext.progressChanged.connect(self._refresh_index_status)
         self.library_view.indexCancelRequested.connect(self.fulltext.cancel)
@@ -591,6 +595,7 @@ class MainWindow(QMainWindow):
         self.act_edit = act("書誌情報を編集…", self._edit_selected, f"{mod}+I")
         self.act_lookup = act("書誌情報を取得し直す", lambda: self._lookup(self.library_view.selected_ids(), ask=True))
         self.act_bibtex = act("BibTeX をコピー", lambda: self.copy_bibtex(self.library_view.selected_ids()), f"{mod}+Shift+C")
+        self.act_bibtex_file = act("書誌情報を書き出す（.bib / .ris）…", lambda: self.export_bibtex(), f"{mod}+Shift+E")
         self.act_new_collection = act("新しいコレクション…", self.library_view.create_collection, f"{mod}+Shift+N")
         self.act_duplicates = act("重複の候補を探す…", lambda: show_duplicates(self.library, self, self.sync))
         # 削除のショートカットは検索欄の文字の削除と重ならないよう、一覧にフォーカスがあるときだけ効かせる
@@ -601,7 +606,7 @@ class MainWindow(QMainWindow):
         self.library_view.table.addAction(self.act_remove)
         lib.addActions([self.act_find, self.act_open_paper])
         lib.addSeparator()
-        lib.addActions([self.act_favorite, self.act_edit, self.act_lookup, self.act_bibtex])
+        lib.addActions([self.act_favorite, self.act_edit, self.act_lookup, self.act_bibtex, self.act_bibtex_file])
         lib.addSeparator()
         lib.addAction(self.act_new_collection)
         lib.addSeparator()
@@ -1217,13 +1222,46 @@ class MainWindow(QMainWindow):
             self._lookup([paper_id])
 
     def copy_bibtex(self, ids: list[int]) -> None:
-        from ..library.bibtex import to_bibtex
+        from ..library.bibtex import to_bibtex_many
 
         papers = [p for p in (self.library.get(i) for i in ids) if p is not None]
         if not papers:
             return
-        QApplication.clipboard().setText("\n\n".join(to_bibtex(p) for p in papers) + "\n")
+        QApplication.clipboard().setText(to_bibtex_many(papers))
         self._set_status(f"{len(papers)} 件の BibTeX をコピーしました" if len(papers) > 1 else "BibTeX をコピーしました")
+
+    def export_bibtex(self, ids: list[int] | None = None) -> None:
+        """選んだ論文（選んでいなければ、いま一覧に出ている論文すべて）を、.bib か .ris のファイルに書き出す。"""
+        from ..library.bibtex import to_bibtex_many
+        from ..library.ris import to_ris_many
+
+        ids = list(ids or self.library_view.selected_ids() or self.library_view.visible_ids())
+        papers = [p for p in (self.library.get(i) for i in ids) if p is not None and p.trashed_at is None]
+        if not papers:
+            self._set_status("書き出す論文がありません")
+            return
+        directory = Path(self.settings.last_save_dir) if self.settings.last_save_dir else Path.home()
+        bib_filter, ris_filter = "BibTeX (*.bib)", "RIS (*.ris)"
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "書誌情報を書き出す", str(directory / "refs.bib"), f"{bib_filter};;{ris_filter}", bib_filter
+        )
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() not in (".bib", ".ris"):
+            target = target.with_suffix(".ris" if chosen == ris_filter else ".bib")
+            # 保存のダイアログが上書きを確かめたのは、拡張子を補う前の名前。補った後の名前のファイルがあれば、ここで確かめる
+            if target.exists() and not self._confirm_overwrite(target):
+                return
+        text = to_ris_many(papers) if target.suffix.lower() == ".ris" else to_bibtex_many(papers)
+        try:
+            write_file_atomic(target, text.encode("utf-8"))
+        except OSError as e:
+            self._alert("書き出せませんでした", f"{display_path(str(target))} に書き込めません。\n{e.strerror or e}")
+            return
+        self.settings.last_save_dir = str(target.parent)
+        self.settings.save()
+        self._set_status(f"{len(papers)} 件の書誌情報を {display_path(str(target))} に書き出しました")
 
     def remove_papers(self, ids: list[int]) -> None:
         """「ライブラリから削除」：ゴミ箱に入れる（30 日以内なら戻せる。同期が有効なら、すべてのパソコンから消える）。"""
@@ -1334,6 +1372,7 @@ class MainWindow(QMainWindow):
             menu.addAction("書誌情報を編集…", lambda: self.edit_metadata(ids[0]))
         menu.addAction("書誌情報を取得し直す", lambda: self._lookup(ids, ask=True))
         menu.addAction("BibTeX をコピー", lambda: self.copy_bibtex(ids))
+        menu.addAction("書誌情報を書き出す（.bib / .ris）…", lambda: self.export_bibtex(ids))
         if len(ids) == 1 and papers[0].has_original:  # 手元にない論文では出さない
             reveal = "Finder で表示" if theme.IS_MAC else "フォルダを開く"
             menu.addAction(reveal, lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(papers[0].pdf_path.parent))))
@@ -1883,6 +1922,7 @@ class MainWindow(QMainWindow):
         dlg.settingsChanged.connect(lambda: self._on_settings_changed(True))
         dlg.appearanceChanged.connect(self.apply_appearance)
         dlg.lookupChanged.connect(self._on_lookup_setting)
+        dlg.bibAutoExportChanged.connect(self.bib_export.settings_changed)
         dlg.show_tab(tab)
         if focus == "device_name":
             dlg.sync_page.focus_device_name()
@@ -1945,6 +1985,7 @@ class MainWindow(QMainWindow):
         self.library_view.library = self.library
         self.lookups.library = self.library
         self.sync.rebind(self.library)
+        self.bib_export.rebind(self.library)
         self.library_view.reload()
         self._refresh_sync_status()
         self._update_state()
@@ -2401,6 +2442,7 @@ class MainWindow(QMainWindow):
         self._unlisten()
         self.sync.close()
         self.fulltext.close()
+        self.bib_export.close()
 
     def show_again(self) -> None:
         """Dock のアイコンを押したときなど、隠れているウィンドウを出す。"""

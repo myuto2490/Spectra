@@ -2366,7 +2366,10 @@ class MainWindow(QMainWindow):
                 return
         self.finalize()
         super().closeEvent(event)
-        QApplication.quit()  # macOS では、最後のウィンドウを閉じても終了しない設定にしているので、ここで終わらせる
+        # macOS では、最後のウィンドウを閉じても終了しない設定にしているので、ここで終わらせる。
+        # その場では呼ばず、イベントループに戻ってから呼ぶ。Dock の「終了」やログアウトでは、すでにアプリの終了の
+        # 途中でここに来る。その中で quit を重ねて呼ぶと、Cocoa が後片付けの前にプロセスを終わらせ、落ちる（SIGSEGV）
+        QTimer.singleShot(0, QApplication.quit)
 
     def _save_state(self) -> None:
         """ノート・ウィンドウの位置・読んでいた位置を保存する（隠すときと終了のときに呼ぶ）。"""

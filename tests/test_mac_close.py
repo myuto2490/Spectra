@@ -66,3 +66,18 @@ def test_finalize_runs_once_and_saves_state(window, mac):  # noqa: F811
     w.finalize()  # 2 回目は何もしない
     w.show_again()  # 終了の後始末のあとは、出さない
     assert not w.isVisible()
+
+
+def test_close_for_quit_defers_quitting_to_the_event_loop(window, mac, monkeypatch):  # noqa: F811
+    """Dock の「終了」は、アプリの終了の途中で閉じる要求を送る。その中で quit を重ねて呼ぶと、macOS では落ちる。"""
+    from PySide6.QtGui import QCloseEvent
+    from PySide6.QtWidgets import QApplication
+
+    app, w = window
+    calls = []
+    monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: calls.append("quit")))
+    w.closeEvent(QCloseEvent())  # spontaneous でない閉じる要求（Cmd+Q・Dock の「終了」）
+    assert w._finalized
+    assert calls == []  # 閉じる処理の中では、まだ呼ばない
+    app.processEvents()
+    assert calls == ["quit"]  # イベントループに戻ってから終了する

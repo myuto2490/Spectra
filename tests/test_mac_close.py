@@ -7,7 +7,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtWidgets")
 
-from tests.test_gui import window  # noqa: E402, F401
+from test_gui import window  # noqa: E402, F401
 
 
 class _Event:

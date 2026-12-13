@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 COLOR_LABELS = {"yellow": "黄", "green": "緑", "blue": "青", "pink": "桃", "purple": "紫"}
 KIND_LABELS = {"highlight": "", "underline": "下線", "note": "付箋"}  # マーカーは色だけで表す
 ARXIV_DOI_PREFIX = "10.48550/arxiv."  # arXiv が付ける DOI。DOI ではなく arXiv ID として比べる
-MIN_TITLE_CHARS = 10  # 正規化した題名がこれより短いときは、題名では候補にしない（"Introduction" などの取り違え）
+MIN_TITLE_CHARS = 10  # 正規化した題名がこれより短いときは、題名では候補にしない（"Abstract" のような短い題名の取り違えを避ける）
 
 
 class MergeError(LibraryError):

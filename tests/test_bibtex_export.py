@@ -83,7 +83,7 @@ def test_ris_record(library, tmp_path):
                  "IS  - 2", "SP  - 10", "EP  - 20", "DO  - 10.1/x", "UR  - https://arxiv.org/abs/1706.03762",
                  "AB  - Line1 Line2", "N1  - arXiv:1706.03762"):
         assert line in ris.splitlines()
-    assert ris.rstrip("\n").endswith("ER  -") and ris.count("ER  -") == 1
+    assert ris.splitlines()[-1].strip() == "ER  -" and ris.count("ER  -") == 1
     assert to_ris_many([p, p]).count("TY  - ") == 2
 
 

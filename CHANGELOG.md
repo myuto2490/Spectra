@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
 ### 追加
 
 - 論文の書誌情報を、BibTeX のファイル（`.bib`）に書き出せるようにしました。ライブラリで論文を選んで右クリックの「書誌情報を書き出す（.bib / .ris）…」、または「ライブラリ」メニューの同じ項目（⇧⌘E / Ctrl+Shift+E）を選びます。何も選んでいなければ、いま一覧に出ている論文すべてを書き出します（検索やコレクションで絞った結果だけを書き出すこともできます）。LaTeX の `\bibliography{refs}` から、そのまま使えます。引用キーが重なる論文には、後ろに a・b・c… を付けて区別します。文字コードは UTF-8 です
@@ -342,7 +344,7 @@
 **コマンドラインツール**
 - `spectra translate` / `spectra estimate` / `spectra key`
 
-[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.1.0...HEAD
 [0.1.0]: https://github.com/myuto2490/Spectra/releases/tag/v0.1.0
 [0.1.1]: https://github.com/myuto2490/Spectra/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/myuto2490/Spectra/compare/v0.1.1...v0.1.2
@@ -364,3 +366,4 @@
 [0.5.2]: https://github.com/myuto2490/Spectra/compare/v0.5.1...v0.5.2
 [1.0.0]: https://github.com/myuto2490/Spectra/compare/v0.5.2...v1.0.0
 [1.0.1]: https://github.com/myuto2490/Spectra/compare/v1.0.0...v1.0.1
+[1.1.0]: https://github.com/myuto2490/Spectra/compare/v1.0.1...v1.1.0

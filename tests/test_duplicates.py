@@ -5,7 +5,7 @@ import time
 import pytest
 from pdf_factory import make_library_paper
 
-from spectra.library import Library, Metadata, Translation
+from spectra.library import Author, Library, Metadata, Translation
 from spectra.library.duplicates import (
     MergeError,
     MergeRollbackError,
@@ -213,7 +213,7 @@ def test_merge_fills_doi_only_from_identifier_matches(library, add):
     merge_papers(library, keep.id, [by_title.id])
     md = library.get(keep.id).metadata
     assert md.doi == "" and md.arxiv_id == "2001.00001"  # 題名だけの一致からは DOI を埋めない
-    assert md.venue == "Title Venue"  # ほかの空の項目は埋める
+    assert md.venue == ""  # 雑誌名などの書誌情報も埋めない
 
     keep2 = add(title="Second Synthetic Keep", year=2021, arxiv_id="2101.00009")
     linked = add(title="Second Synthetic Keep", year=2021, arxiv_id="2101.00009", doi="10.5555/linked")
@@ -234,3 +234,39 @@ def test_failed_rollback_is_reported_separately(library, add, monkeypatch):
         merge_papers(library, keep.id, [other.id])
     assert not isinstance(info.value, MergeError)
     assert isinstance(info.value.__cause__, OSError)
+
+
+def test_arxiv_doi_counts_as_the_arxiv_id(library, add):
+    # プレプリントは arXiv の DOI、出版版は雑誌の DOI と同じ arXiv ID: DOI の食い違いにせず、束ねる
+    pre = add(title="Synthetic Preprint", year=2023, doi="10.48550/arXiv.2301.01234")
+    pub = add(title="Synthetic Published Version", year=2024, doi="10.5555/journal", arxiv_id="2301.01234")
+    groups = find_duplicate_groups(library)
+    assert _ids(groups) == [sorted([pre.id, pub.id])] and groups[0].reasons == {"arxiv"}
+    assert identifier_linked(library.get(pub.id), [library.get(pre.id)]) == {pre.id}
+    # 題名と年でも一致する組（arXiv ID の欄も埋まっている）も、同じく束ねる
+    a = add(title="Another Synthetic Preprint", year=2022, doi="10.48550/arxiv.2201.00042v2", arxiv_id="2201.00042")
+    b = add(title="Another Synthetic Preprint", year=2022, doi="10.5555/other", arxiv_id="2201.00042")
+    assert sorted([a.id, b.id]) in _ids(find_duplicate_groups(library))
+    # arXiv の DOI どうしでも、別の arXiv ID なら束ねない
+    add(title="Third Synthetic Preprint", year=2021, doi="10.48550/arXiv.2101.00001")
+    add(title="Third Synthetic Preprint", year=2021, doi="10.48550/arXiv.2101.00002")
+    assert len(find_duplicate_groups(library)) == 2
+
+
+def test_title_only_merge_moves_notes_and_membership_but_no_metadata(library, add):
+    keep = add(title="Synthetic Title Only Keep", year=2020)
+    other = add(
+        title="Synthetic Title Only Keep", year=2020, doi="10.5555/x", venue="Journal X", volume="3", pages="1-9",
+        authors=[Author(family="Synthetic", given="Author")],
+    )
+    library.set_note(other.id, "Other note.")
+    library.add_annotation(other.id, "highlight", 0, ((10, 10, 50, 20),), quote="Quoted words")
+    coll = library.create_collection("Synthetic Collection")
+    library.add_to_collection(coll.id, [other.id])
+    library.set_favorite(other.id, True)
+    before = library.get(keep.id).metadata
+    merge_papers(library, keep.id, [other.id])
+    got = library.get(keep.id)
+    assert got.metadata == before  # 書誌情報は何も埋めない
+    assert "Other note." in got.note and "『Quoted words』" in got.note
+    assert coll.id in got.collection_ids and got.favorite

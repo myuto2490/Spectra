@@ -5,8 +5,8 @@
 どんな連鎖でも同じグループに入れない（雑誌名を題名として読んだ PDF などで、別の論文を束ねないため）。
 
 統合: 残す論文に、ほかの論文のノート・注釈（文として）・コレクションへの所属・お気に入り・空の書誌情報の項目を移し、
-ほかの論文はゴミ箱に入れる（30 日以内なら戻せる）。DOI と arXiv ID は、残す論文と DOI・arXiv ID でつながる論文からだけ
-埋める（題名だけの一致からは埋めない）。注釈の位置は、その PDF の上の位置なので、注釈そのものは移さない
+ほかの論文はゴミ箱に入れる（30 日以内なら戻せる）。空の書誌情報の項目は、残す論文と DOI・arXiv ID でつながる論文から
+だけ埋める（題名と年だけの一致からは、DOI・arXiv ID も雑誌名・著者なども埋めない）。注釈の位置は、その PDF の上の位置なので、注釈そのものは移さない
 （プレプリントと出版版では PDF の中身が違う）。訳文も移さない。どちらも、ゴミ箱に入る論文に残る。
 論文の ID・注釈の ID・同期の記録の形は変えず、Library の既存の操作だけを使う。操作は 1 つずつが別の取引なので、
 途中で失敗したら、それまでに足したものを元に戻す（補償）。ゴミ箱に入れる側からは、何も消さない。
@@ -18,17 +18,19 @@ import logging
 import re
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from .errors import LibraryError
+from .identifiers import find_arxiv
 from .markup import strip_markup
-from .models import NOTE_MAX_CHARS, Annotation, Paper
+from .models import NOTE_MAX_CHARS, Annotation, Metadata, Paper
 from .store import Library
 
 log = logging.getLogger(__name__)
 
 COLOR_LABELS = {"yellow": "黄", "green": "緑", "blue": "青", "pink": "桃", "purple": "紫"}
 KIND_LABELS = {"highlight": "", "underline": "下線", "note": "付箋"}  # マーカーは色だけで表す
+ARXIV_DOI_PREFIX = "10.48550/arxiv."  # arXiv が付ける DOI。DOI ではなく arXiv ID として比べる
 MIN_TITLE_CHARS = 10  # 正規化した題名がこれより短いときは、題名では候補にしない（"Introduction" などの取り違え）
 
 
@@ -76,9 +78,7 @@ def find_duplicate_groups(library: Library, annotation_counts: dict[int, int] | 
 
     # 根ごとの DOI と arXiv ID の集合。食い違う（両方が空でなく、違う）2 つの根は束ねない。連鎖（c と d が DOI、
     # d と e が題名で一致し、e は別の DOI）でも、c と e は同じグループに入らない。
-    idents: dict[int, tuple[frozenset[str], frozenset[str]]] = {
-        p.id: (frozenset({p.metadata.doi} - {""}), frozenset({p.metadata.arxiv_id} - {""})) for p in papers
-    }
+    idents = {p.id: identifiers(p.metadata) for p in papers}
     reasons: dict[tuple[int, int], set[str]] = {}
 
     def union(a: int, b: int, reason: str) -> bool:
@@ -92,20 +92,19 @@ def find_duplicate_groups(library: Library, annotation_counts: dict[int, int] | 
         reasons.setdefault((min(a, b), max(a, b)), set()).add(reason)
         return True
 
+    keys = {p.id: identifiers(p.metadata) for p in papers}
     for reason, key in (
-        ("doi", lambda p: p.metadata.doi),
-        ("arxiv", lambda p: p.metadata.arxiv_id),
-        ("title", _title_key),
+        ("doi", lambda p: keys[p.id][0]),
+        ("arxiv", lambda p: keys[p.id][1]),
+        ("title", lambda p: {k} if (k := _title_key(p)) else set()),
     ):
         buckets: dict[object, list[int]] = {}
         for p in papers:
-            k = key(p)
-            if not k:
-                continue
-            seen = buckets.setdefault(k, [])
-            # 先に来た同じキーの論文のうち、識別子が食い違わない最初のものと束ねる
-            any(union(q, p.id, reason) for q in seen)
-            seen.append(p.id)
+            for k in key(p):
+                seen = buckets.setdefault(k, [])
+                # 先に来た同じキーの論文のうち、識別子が食い違わない最初のものと束ねる
+                any(union(q, p.id, reason) for q in seen)
+                seen.append(p.id)
 
     members: dict[int, list[Paper]] = {}
     for p in papers:
@@ -127,6 +126,20 @@ def find_duplicate_groups(library: Library, annotation_counts: dict[int, int] | 
     return groups
 
 
+def identifiers(md: Metadata) -> tuple[frozenset[str], frozenset[str]]:
+    """比べるための (DOI の集合, arXiv ID の集合)。arXiv の DOI（10.48550/arXiv.…）は arXiv ID として数える
+    （プレプリントの arXiv DOI と、雑誌の DOI を持つ出版版を、DOI の食い違いにしない）。"""
+    dois: set[str] = set()
+    arxivs = {md.arxiv_id} if md.arxiv_id else set()
+    doi = md.doi.strip().lower()
+    if doi.startswith(ARXIV_DOI_PREFIX):
+        suffix = doi[len(ARXIV_DOI_PREFIX):]
+        arxivs.add(find_arxiv(f"arXiv:{suffix}") or re.sub(r"v\d+$", "", suffix))
+    elif doi:
+        dois.add(doi)
+    return frozenset(dois), frozenset(arxivs)
+
+
 def _title_key(p: Paper) -> tuple[str, int | None] | None:
     title = normalize_title(p.metadata.title)
     return (title, p.metadata.year) if len(title) >= MIN_TITLE_CHARS else None
@@ -138,10 +151,10 @@ def identifier_linked(keep: Paper, papers: Sequence[Paper]) -> set[int]:
     reached = [keep]
     rest = [p for p in papers if p.id != keep.id]
     while reached:
-        cur = reached.pop().metadata
+        cur_doi, cur_arxiv = identifiers(reached.pop().metadata)
         for p in list(rest):
-            md = p.metadata
-            if (md.doi and md.doi == cur.doi) or (md.arxiv_id and md.arxiv_id == cur.arxiv_id):
+            doi, arxiv = identifiers(p.metadata)
+            if (doi & cur_doi) or (arxiv & cur_arxiv):
                 linked.add(p.id)
                 reached.append(p)
                 rest.remove(p)
@@ -201,7 +214,7 @@ class MergeResult:
 def merge_papers(library: Library, keep_id: int, other_ids: Sequence[int]) -> MergeResult:
     """other_ids の論文を keep_id の論文にまとめ、other_ids をゴミ箱に入れる。
 
-    DOI と arXiv ID は、keep と DOI・arXiv ID でつながる論文からだけ埋める（題名だけの一致からは埋めない）。
+    空の書誌情報の項目は、keep と DOI・arXiv ID でつながる論文からだけ埋める（題名と年だけの一致からは何も埋めない）。
     始める前に断ったときは MergeError（何も変えていない）。途中で失敗したら、残す論文に足したもの（ノート・書誌情報・
     お気に入り・コレクション）と、ゴミ箱に入れた論文を元に戻して、例外をそのまま送出する。元に戻す操作が 1 つでも
     失敗したら MergeRollbackError を送出する。
@@ -223,9 +236,9 @@ def merge_papers(library: Library, keep_id: int, other_ids: Sequence[int]) -> Me
             undo.append(lambda: library.sync_set_note(keep.id, keep.note, keep.note_merged))
         linked = identifier_linked(keep, others)
         metadata = keep.metadata
-        for o in others:
-            md = o.metadata if o.id in linked else replace(o.metadata, doi="", arxiv_id="")
-            metadata = metadata.merged(md)
+        for o in others:  # 題名と年だけの一致からは、書誌情報を何も埋めない（別の論文かもしれない）
+            if o.id in linked:
+                metadata = metadata.merged(o.metadata)
         favorite = keep.favorite or any(o.favorite for o in others)
         if metadata != keep.metadata or favorite != keep.favorite:
             undo.append(

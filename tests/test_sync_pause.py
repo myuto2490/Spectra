@@ -11,12 +11,14 @@ pytest.importorskip("PySide6.QtWidgets")
 
 
 class GateEngine:
-    """sync_now が gate を待つだけの合成のエンジン（同期フォルダに触らない）。"""
+    """sync_now が gate（または cancel）を待つだけの合成のエンジン（同期フォルダに触らない）。"""
 
     def __init__(self):
         self.gate = threading.Event()
         self.started = threading.Event()
         self.calls = 0
+        self.stubborn = False  # True なら cancel を見ない
+        self.cancelled = 0
 
     def add_remote_listener(self, _fn):
         return lambda: None
@@ -24,7 +26,13 @@ class GateEngine:
     def sync_now(self, cancel=None):
         self.calls += 1
         self.started.set()
-        self.gate.wait(5)
+        end = time.time() + 5
+        while not self.gate.wait(0.01) and time.time() < end:
+            if cancel is not None and cancel.is_set() and not self.stubborn:
+                from spectra.translate.errors import CancelledError
+
+                self.cancelled += 1
+                raise CancelledError
         return None
 
     def close(self):
@@ -60,6 +68,7 @@ def _pump(app, until, seconds=5):
 def test_paused_waits_for_a_running_sync_and_syncs_afterwards(controller):
     app, c, engine = controller
     assert engine.started.wait(5) and c._running  # configure で始まった同期が、gate で止まっている
+    engine.stubborn = True  # キャンセルを見ないエンジンでも、終わるまで待つ
     threading.Timer(0.2, engine.gate.set).start()
     with c.paused(wait=5):
         assert c._sync_done.is_set()  # 実行中の同期が終わってから入る
@@ -74,7 +83,21 @@ def test_paused_refuses_when_the_sync_does_not_finish(controller):
 
     _, c, engine = controller
     assert engine.started.wait(5)
+    engine.stubborn = True
     ran = []
     with pytest.raises(SyncBusy), c.paused(wait=0.1):
         ran.append(True)
     assert ran == [] and c._paused == 0
+
+
+def test_paused_cancels_the_running_sync_instead_of_waiting_and_syncs_again(controller):
+    app, c, engine = controller
+    assert engine.started.wait(5) and c._running  # gate は開けない（キャンセルしなければ 5 秒かかる）
+    t0 = time.monotonic()
+    with c.paused(wait=5):
+        waited = time.monotonic() - t0
+        calls = engine.calls
+    assert waited < 1.0 and engine.cancelled == 1
+    engine.gate.set()
+    assert _pump(app, lambda: engine.calls > calls and not c._running)  # 抜けたら、同期し直す
+    assert c.state == "idle"

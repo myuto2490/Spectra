@@ -191,11 +191,13 @@ class SyncController(QObject):
     def paused(self, wait: float = 10.0) -> Iterator[None]:
         """同期を止めた間に行う（裏の同期と重なると、結果が上書きされうる操作のため）。
 
-        実行中の同期があれば、終わるまで最大 wait 秒待つ（終わらなければ SyncBusy、何もしない）。間に来た同期の
-        要求は始めず、抜けたら sync_now を呼ぶ。UI のスレッドから使う。
+        実行中の同期があれば、キャンセルして（_stop_engine と同じ）、止まるまで最大 wait 秒待つ（止まらなければ
+        SyncBusy、何もしない）。間に来た同期の要求は始めず、抜けたら sync_now を呼ぶ。UI のスレッドから使う。
         """
         self._paused += 1
         try:
+            if self._running and self._sync_task is not None:
+                self._sync_task.cancel()  # 終わるのを待つと UI が固まるので、止めてから待つ（抜けたら同期し直す）
             if not self._sync_done.wait(wait):
                 raise SyncBusy()
             yield
@@ -245,6 +247,8 @@ class SyncController(QObject):
         if self.engine is None or isinstance(err, CancelledError):
             if self.engine is not None:
                 self._set_state(IDLE)
+                if self._again:  # paused() でキャンセルした後に頼まれた同期
+                    self.sync_now()
             return
         log.warning("sync failed: %s", err)
         self._set_state(UNAVAILABLE if isinstance(err, SyncUnavailable) else ERROR, err)

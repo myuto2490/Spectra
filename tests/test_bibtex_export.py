@@ -70,6 +70,33 @@ def test_export_without_selection_uses_visible_papers(window_with_papers, monkey
     assert target.read_text(encoding="utf-8").count("@") == len(ids)
 
 
+def test_ris_record(library, tmp_path):
+    from spectra.library.ris import to_ris, to_ris_many
+
+    p = _add(
+        library, tmp_path, 3, title="Deep\nlearning", authors=[Author("Müller", "A"), Author("Lee", "")], year=2019,
+        venue="Nature", volume="5", issue="2", pages="10-20", doi="10.1/x", arxiv_id="1706.03762", abstract="Line1\nLine2",
+    )
+    ris = to_ris(p)
+    assert ris.splitlines()[0] == "TY  - JOUR"
+    for line in ("TI  - Deep learning", "AU  - Müller, A", "AU  - Lee", "PY  - 2019", "JO  - Nature", "VL  - 5",
+                 "IS  - 2", "SP  - 10", "EP  - 20", "DO  - 10.1/x", "UR  - https://arxiv.org/abs/1706.03762",
+                 "AB  - Line1 Line2", "N1  - arXiv:1706.03762"):
+        assert line in ris.splitlines()
+    assert ris.rstrip("\n").endswith("ER  -") and ris.count("ER  -") == 1
+    assert to_ris_many([p, p]).count("TY  - ") == 2
+
+
+def test_export_chooses_ris_by_suffix_and_filter(window_with_papers, monkeypatch, tmp_path):
+    app, w, ids = window_with_papers
+    monkeypatch.setattr("spectra.ui.main_window.QFileDialog.getSaveFileName", lambda *a, **k: (str(tmp_path / "x.ris"), ""))
+    w.export_bibtex(ids)
+    assert (tmp_path / "x.ris").read_text(encoding="utf-8").count("TY  - ") == len(ids)
+    monkeypatch.setattr("spectra.ui.main_window.QFileDialog.getSaveFileName", lambda *a, **k: (str(tmp_path / "y"), "RIS (*.ris)"))
+    w.export_bibtex(ids)
+    assert (tmp_path / "y.ris").exists()
+
+
 def test_export_cancel_writes_nothing(window_with_papers, monkeypatch, tmp_path):
     app, w, ids = window_with_papers
     monkeypatch.setattr("spectra.ui.main_window.QFileDialog.getSaveFileName", lambda *a, **k: ("", ""))

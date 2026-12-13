@@ -118,3 +118,37 @@ def test_a_test_outside_the_repository_is_stopped_by_the_guard(tmp_path):
     )
     result = _run_pytest(probe, tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+MODULE_PROBE = textwrap.dedent(
+    """
+    import os, tempfile
+    from pathlib import Path
+
+    import pytest
+
+    from spectra.config import paths
+
+    @pytest.fixture(scope="module")
+    def early():
+        # モジュールの範囲のフィクスチャは、関数の範囲の自動フィクスチャより先に動く（create_app → Settings.load など）
+        return paths.settings_file()
+
+    def test_probe(early):
+        temp = Path(tempfile.gettempdir()).resolve()
+        assert early.resolve().is_relative_to(temp)
+    """
+)
+
+
+def test_module_scoped_fixtures_also_get_a_temporary_home(tmp_path):
+    """CI と同じく SPECTRA_HOME の無い環境で、ルートから pytest を走らせても、モジュールの範囲のフィクスチャが止まらない。"""
+    folder = Path(tempfile.mkdtemp(prefix="tmp-guard-", dir=ROOT))
+    try:
+        probe = folder / "test_probe_module.py"
+        probe.write_text(MODULE_PROBE, encoding="utf-8")
+        result = _run_pytest(probe, ROOT)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "1 passed" in result.stdout
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)

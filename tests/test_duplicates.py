@@ -8,8 +8,10 @@ from pdf_factory import make_library_paper
 from spectra.library import Library, Metadata, Translation
 from spectra.library.duplicates import (
     MergeError,
+    MergeRollbackError,
     annotation_line,
     find_duplicate_groups,
+    identifier_linked,
     merge_papers,
     normalize_title,
 )
@@ -169,3 +171,66 @@ def test_merge_refuses_trashed_or_missing_papers_and_too_long_notes(library, add
     with pytest.raises(MergeError):
         merge_papers(library, keep.id, [other.id])
     assert library.get(other.id).trashed_at is None and library.get(keep.id).note == "Keep note."
+
+
+# -- 識別子が食い違う論文を束ねない（レビュー 1） ----------------------------------------------
+
+
+def test_title_match_does_not_group_papers_with_different_identifiers(library, add):
+    # 雑誌名を題名として読んだ PDF: 題名と年が同じでも、DOI が違えば別の論文
+    add(title="Journal of Synthetic Studies", year=2020, doi="10.5555/j1")
+    add(title="Journal of Synthetic Studies", year=2020, doi="10.5555/j2")
+    add(title="Synthetic arXiv Paper Title", year=2021, arxiv_id="2101.00001")
+    add(title="Synthetic arXiv Paper Title", year=2021, arxiv_id="2101.00002")
+    assert find_duplicate_groups(library) == []
+
+
+def test_title_match_keeps_a_preprint_without_doi(library, add):
+    pre = add(title="Synthetic Preprint Title", year=2022, arxiv_id="2201.00001")
+    pub = add(title="Synthetic Preprint Title", year=2022, doi="10.5555/pub")
+    groups = find_duplicate_groups(library)
+    assert _ids(groups) == [sorted([pre.id, pub.id])]
+    assert groups[0].title_only and groups[0].matches[pre.id] == {"title"}
+
+
+def test_chain_never_joins_papers_with_different_dois(library, add):
+    # c と d は DOI、d と e は題名と年で一致するが、e は c と別の DOI。c と e は同じグループに入らない
+    c = add(title="First Synthetic Name", year=2018, doi="10.5555/c")
+    d = add(title="Chained Synthetic Title", year=2020, doi="10.5555/c")
+    e = add(title="Chained Synthetic Title", year=2020, doi="10.5555/e")
+    groups = find_duplicate_groups(library)
+    assert len(groups) == 1
+    ids = {p.id for p in groups[0].papers}
+    assert ids == {c.id, d.id} and e.id not in ids
+    assert groups[0].matches[c.id] == {"doi"}
+    assert not groups[0].title_only
+
+
+def test_merge_fills_doi_only_from_identifier_matches(library, add):
+    keep = add(title="Synthetic Merge Identifier", year=2020, arxiv_id="2001.00001")
+    by_title = add(title="Synthetic Merge Identifier", year=2020, doi="10.5555/title-only", venue="Title Venue")
+    assert identifier_linked(keep, [by_title]) == set()
+    merge_papers(library, keep.id, [by_title.id])
+    md = library.get(keep.id).metadata
+    assert md.doi == "" and md.arxiv_id == "2001.00001"  # 題名だけの一致からは DOI を埋めない
+    assert md.venue == "Title Venue"  # ほかの空の項目は埋める
+
+    keep2 = add(title="Second Synthetic Keep", year=2021, arxiv_id="2101.00009")
+    linked = add(title="Second Synthetic Keep", year=2021, arxiv_id="2101.00009", doi="10.5555/linked")
+    assert identifier_linked(keep2, [linked]) == {linked.id}
+    merge_papers(library, keep2.id, [linked.id])
+    assert library.get(keep2.id).metadata.doi == "10.5555/linked"
+
+
+def test_failed_rollback_is_reported_separately(library, add, monkeypatch):
+    keep, other, _, _ = _setup_merge(library, add)
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic failure")
+
+    monkeypatch.setattr(library, "trash", fail)
+    monkeypatch.setattr(library, "sync_set_note", fail)  # ノートを戻す操作も失敗する
+    with pytest.raises(MergeRollbackError) as info:
+        merge_papers(library, keep.id, [other.id])
+    assert not isinstance(info.value, MergeError)
+    assert isinstance(info.value.__cause__, OSError)

@@ -592,7 +592,7 @@ class MainWindow(QMainWindow):
         self.act_lookup = act("書誌情報を取得し直す", lambda: self._lookup(self.library_view.selected_ids(), ask=True))
         self.act_bibtex = act("BibTeX をコピー", lambda: self.copy_bibtex(self.library_view.selected_ids()), f"{mod}+Shift+C")
         self.act_new_collection = act("新しいコレクション…", self.library_view.create_collection, f"{mod}+Shift+N")
-        self.act_duplicates = act("重複の候補を探す…", lambda: show_duplicates(self.library, self))
+        self.act_duplicates = act("重複の候補を探す…", lambda: show_duplicates(self.library, self, self.sync))
         # 削除のショートカットは検索欄の文字の削除と重ならないよう、一覧にフォーカスがあるときだけ効かせる
         self.act_remove = QAction("ライブラリから削除…", self)
         self.act_remove.setShortcuts([QKeySequence(f"{mod}+Backspace"), QKeySequence(QKeySequence.StandardKey.Delete)])

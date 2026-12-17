@@ -46,6 +46,7 @@ from .models import (
     rect_union,
 )
 from .options import AnalysisOptions
+from .scan import is_scanned
 from .segment import bold_label_left, build_segments
 
 ProgressFn = Callable[[int, int], None]
@@ -176,6 +177,9 @@ def _classify(
         if progress:
             progress(i + 1, len(pages))
     for pa in analyses:
+        pa.scanned = is_scanned(doc[pa.page])
+        if pa.scanned:
+            protect_scanned_equations(pa, body_size)
         split_footnotes(pa)
         split_label_rows(pa)
         drop_duplicate_layers(pa)
@@ -188,6 +192,63 @@ def _classify(
         body_font=body_font,
     )
     return DocumentAnalysis(pages=analyses, segments=segments, body_size=body_size)
+
+
+_OCR_PROSE = re.compile(
+    r"\b(?:eqs?|figs?|tables?|equations?|is|are|and|the|where|for|with|by|from|in|of|to|has|have|one|we|it|this|that)\b|\+\+",
+    re.I,
+)
+_OCR_NUMBER = re.compile(r"\(\s*\d{1,3}(?:\.\d{1,3})?[a-z]?\s*\)\s*$")
+_OCR_OPERATOR = re.compile(r"[=≈∼^∑√∂∫]|\+|_{2,}")
+
+
+def protect_scanned_equations(pa: PageAnalysis, size: float) -> None:
+    """本文と同じフォントで OCR された独立数式を、前後の本文から切り離す。
+
+    式番号の直前の広い空白や演算子を目印にする。分数や行列では、式番号・分子・分母などが
+    それぞれ別の行になるので、式の近くにある短い記号や変数の断片も元の画像のまま残す。
+    """
+    lines = [ln for d in pa.decisions for ln in d.block.lines if abs(ln.direction[1]) < 1e-3]
+    equations = []
+    fragments = []
+    for ln in lines:
+        text = ln.text.strip()
+        if _OCR_PROSE.search(text):
+            continue
+        number = _OCR_NUMBER.search(text)
+        wide = any(not s.text.strip() and s.bbox[2] - s.bbox[0] > size * 2 for s in ln.spans)
+        words = re.findall(r"[A-Za-z]{3,}", text)
+        words = [w for w in words if w.lower() not in {"sin", "cos", "tan", "log", "exp"}]
+        if (number and wide) or (len(words) <= 1 and (_OCR_OPERATOR.search(text) or number)):
+            equations.append(ln)
+        elif len(words) <= 2 and all(len(w) <= 5 or w.isupper() for w in words):
+            if len(text) > 3 and all(len(w) >= 3 and w.isalpha() for w in text.split()):
+                continue  # 通常の語だけからなる短い行（見出しなど）は残す
+            fragments.append(ln)
+    if not equations:
+        return
+    protected = {id(ln) for ln in equations}
+    for ln in fragments:
+        x0, y0, x1, y1 = ln.bbox
+        for eq in equations:
+            a, b, c, d = eq.bbox
+            # 番号だけが右端に置かれる場合は、同じ段の左端までが候補。
+            if x1 < pa.width / 2 < a:
+                continue
+            if max(y0 - d, b - y1) <= 3 * size and x0 <= c + 2 * size and a <= x1 + 22 * size:
+                protected.add(id(ln))
+                break
+
+    def starts(dec: BlockDecision) -> list[int]:
+        if not dec.translate:
+            return [0]
+        flags = [id(ln) in protected for ln in dec.block.lines]
+        return [0] + [i for i in range(1, len(flags)) if flags[i] != flags[i - 1]]
+
+    _split_blocks(pa, starts)
+    for dec in pa.decisions:
+        if dec.translate and id(dec.block.lines[0]) in protected:
+            dec.skip = SkipReason.MATH
 
 
 # 脚注の番号（上付きの数字・記号）。"1" "12" "*" "†" "‡" "§" "¶" "a"

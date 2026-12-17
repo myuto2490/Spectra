@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import statistics
+from dataclasses import replace
 
 import pymupdf
 
@@ -60,7 +61,18 @@ def extract_blocks(page: pymupdf.Page) -> list[TextBlock]:
             if not spans or not "".join(s.text for s in spans).strip():
                 continue
             d = raw_line.get("dir", (1.0, 0.0))
-            lines.append(Line(spans=spans, bbox=_to_rect(raw_line["bbox"]), direction=(float(d[0]), float(d[1]))))
+            bbox = _to_rect(raw_line["bbox"])
+            if abs(d[1]) < 1e-3 and any(not s.text.strip() for s in spans):
+                # OCR は式と式番号の間を巨大な空白で埋めることがある。高さに含めると前後の本文と
+                # ひとつの段落になり、原文の画像を塗りつぶす範囲も数行分に広がってしまう。
+                _, top, _, bottom = _spans_bbox([s for s in spans if s.text.strip()])
+                if bbox[3] - bbox[1] > (bottom - top) * 1.5:
+                    spans = [
+                        s if s.text.strip() else replace(s, bbox=(s.bbox[0], top, s.bbox[2], bottom))
+                        for s in spans
+                    ]
+                    bbox = _spans_bbox(spans)
+            lines.append(Line(spans=spans, bbox=bbox, direction=(float(d[0]), float(d[1]))))
         if lines:
             groups.append(lines)
 

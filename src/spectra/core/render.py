@@ -288,7 +288,7 @@ class Renderer:
         self._kept: dict[int, list[Rect]] = {}
         self._regions_by_page: dict[int, list[tuple[str, Rect]]] = {}
         self._pa = {pa.page: pa for pa in analysis.pages}
-        self._scanned: dict[int, bool] = {}
+        self._scanned = {pa.page: pa.scanned for pa in analysis.pages if pa.scanned is not None}
         self.restore_failed: list[int] = []  # 消去に巻き込まれた記号を戻せなかったページ
         self._trial: pymupdf.Document | None = None  # 記号を貼れるかを試すための文書
         # 段落中の数式を移すときの切り抜きの範囲（文字の範囲より長い分数の横線などを含めたもの）
@@ -319,7 +319,8 @@ class Renderer:
             own[r.page].add(r.block_index)
         for i, r in enumerate(seg.regions):
             rect = r.rect
-            if expand:
+            # スキャン画像の数式や図は OCR に現れない部分もあるため、段落の外に枠を広げない。
+            if expand and not self.scanned(r.page):
                 single_line = len(r.line_rects) == 1 and len(seg.regions) == 1
                 last = i == len(seg.regions) - 1
                 rect = _expand(r, self.geometry(r.page), own[r.page], horizontal=single_line, vertical=last)
@@ -329,7 +330,7 @@ class Renderer:
             if offset is not None:
                 offset -= clipped[1] - rect[1]  # 上端を下げた分、原文の 1 行目の位置は枠の上端に近づく
                 offset = offset if offset > 0 else None
-            room = self._room_below(seg, i, clipped)
+            room = 0.0 if self.scanned(r.page) else self._room_below(seg, i, clipped)
             frames.append(Frame(page=r.page, rect=clipped, style=r.style, first_baseline_offset=offset, room_below=room))
         return frames
 

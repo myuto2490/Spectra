@@ -227,6 +227,7 @@ class PageAnalysis:
     # 訳す段落の原文を消すと巻き込まれて消える、翻訳対象外の字形（字形の枠だけが段落にかかる大きな Σ など）。
     # 消したあとに原文から切り抜いて戻す
     restore: list[RestoreGlyph] = field(default_factory=list)
+    scanned: bool | None = None  # 透明な OCR テキストを重ねた画像か（未判定なら None）
 
 
 @dataclass(frozen=True)

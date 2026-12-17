@@ -6,14 +6,56 @@
 import json
 
 import httpx
+import pymupdf
 import pytest
 
-from spectra.core.models import BlockKind, Segment
-from spectra.core.pipeline import untranslated_notice
+from spectra.core.analysis import analyze_document
+from spectra.core.models import BlockKind, Segment, SkipReason
+from spectra.core.options import AnalysisOptions
+from spectra.core.pipeline import TranslationJob, untranslated_notice
 from spectra.core.textnorm import looks_like_references, needs_translation
+from spectra.translate.dummy import DummyTranslator
 from spectra.translate.gemini import INSIST_RULE, MAX_EXTRA_REQUESTS, GeminiTranslator
 
 PROSE = "We show that the proposed filter removes most of the noise while keeping the edges of the images sharp."
+
+
+def test_bold_author_lines_do_not_end_references():
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 120), "References", fontname="hebo", fontsize=13)
+    page.insert_text((60, 155), "3. Doe AB, Roe C, Lane J,", fontname="hebo", fontsize=10)
+    page.insert_text((75, 185), "Poe T, Howe Z, Smith R.", fontname="hebo", fontsize=10)
+    page = doc.new_page()
+    reference = "The stability of the proposed method in a changing environment."
+    page.insert_text((75, 120), reference, fontsize=10)
+    page.insert_text((60, 155), "4. Supplementary methods", fontname="hebo", fontsize=13)
+    page.insert_text((60, 190), PROSE, fontsize=10)
+
+    job = TranslationJob(doc.tobytes(), DummyTranslator())
+    first, second = job.analyze().pages
+    assert first.decisions[0].translate
+    assert len(first.decisions) == 3
+    assert all(d.skip == SkipReason.REFERENCES for d in first.decisions[1:])
+    assert second.decisions[0].skip == SkipReason.REFERENCES
+    assert all(d.translate for d in second.decisions[1:])
+    assert analyze_document(doc, AnalysisOptions(skip_references=False)).pages[1].decisions[0].translate
+
+    result = job.run()
+    assert result.untranslated == 0 and result.qa.ok
+    out = pymupdf.open(stream=result.pdf, filetype="pdf")
+    assert reference in out[1].get_text() and "擬似" in out[1].get_text()
+
+
+def test_missing_heading_has_a_reason_but_accepted_original_does_not(paper_path):
+    class MissingHeading(DummyTranslator):
+        def _translate_batch(self, texts):
+            return [None if "Introduction" in t else t if "Abstract" in t else self._fake(t) for t in texts]
+
+    result = TranslationJob(paper_path, MissingHeading()).run()
+    assert result.untranslated == 1
+    assert any("短い語句 1 個" in w and "該当ページ：1" in w for w in result.warnings)
+
 
 # -- 参考文献の行・擬似コードは、原文のまま返っても訳し漏れではない ----------------------------
 

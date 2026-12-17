@@ -45,7 +45,7 @@ from .models import (
     rect_intersect,
 )
 from .options import AnalysisOptions
-from .textnorm import looks_like_references
+from .textnorm import looks_like_references, reference_author_line
 
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’\-]*[A-Za-z]")
 # 数式中の関数名は単語として数えない（"cos φ (3)" のような数式の断片を文章と誤認しないため）
@@ -963,7 +963,10 @@ class DocumentClassifier:
             self.in_references = True
             return None  # 見出し自体は訳す
         if self.in_references:
-            if kind in (BlockKind.HEADING, BlockKind.TITLE) and not st.text.startswith("["):
+            # 著者名だけの太字の行（"3. Doe AB, Roe C, ..."）で次の節に移らない。
+            if kind in (BlockKind.HEADING, BlockKind.TITLE) and not (
+                st.text.startswith("[") or reference_author_line(st.text)
+            ):
                 self.in_references = False
             elif opts.skip_references:
                 return SkipReason.REFERENCES

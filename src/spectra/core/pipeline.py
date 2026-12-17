@@ -127,16 +127,17 @@ def _page_note(segments: list[Segment]) -> str:
     return "（該当ページ：" + "、".join(map(str, pages)) + "）"
 
 
-def untranslated_notice(left: list[Segment], partial_note: str = "") -> str:
+def untranslated_notice(left: list[Segment], partial_note: str = "", *, missing_response: bool = False) -> str:
     """訳せずに原文のまま残った段落の注意。
 
     - 途中で止まった（partial_note がある。無料枠の超過など）ときは、送ってもいない段落が残るので、
       残ったものをすべて数え、必ず注意を出す
-    - 最後まで送れたときは、翻訳エンジンが英語のまま返した段落のうち、訳すべき英語（needs_translation）だけを数える。
+    - 有効な応答がなかった場合（missing_response）も短い見出しを含めて全て数える
+    - 翻訳エンジンが英語のまま返した段落のうち、訳すべき英語（needs_translation）だけを数える。
       記号・固有名詞・略語・URL・参考文献の行などは、原文のままで差し支えないので数えない
     - 本文（文の段落）と、短い語句（見出し・題、図表の中の語など）に分けて数を伝える
     """
-    counted = left if partial_note else [s for s in left if needs_translation(s.source)]
+    counted = left if partial_note or missing_response else [s for s in left if needs_translation(s.source)]
     if not counted:
         return ""
     short = sum(1 for s in counted if s.kind in (BlockKind.HEADING, BlockKind.TITLE) or is_short_phrase(s.source))
@@ -291,7 +292,8 @@ class TranslationJob:
         self._report(Stage.SAVE, 1, 1)
 
         warnings = list(getattr(self.translator, "notices", []))
-        notice = untranslated_notice(missing, partial_note)
+        # 原文のままでよい応答は translate_texts で処理済み。結果が欠けた分は全て未訳として伝える。
+        notice = untranslated_notice(missing, partial_note, missing_response=True)
         if notice:
             warnings.append(notice)
         if render_report.kept_original:

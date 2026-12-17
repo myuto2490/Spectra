@@ -118,6 +118,13 @@ def _authors(text: str) -> list[re.Match]:
     return sorted(found, key=lambda m: m.start())
 
 
+def reference_author_line(text: str) -> bool:
+    """参考文献内の著者名の並び。番号付きの先頭行のほか、折り返しで頭文字から始まる行もある。"""
+    head = " ".join(text[:160].split())
+    authors = _authors(head)
+    return len(authors) >= 2 or bool(authors and _REF_NUMBER.match(head))
+
+
 def _reference_locator(source: str, text: str) -> bool:
     """著者名と、誌名のあとの巻・ページ（か DOI）がそろうか。
 

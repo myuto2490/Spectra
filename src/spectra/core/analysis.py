@@ -221,8 +221,8 @@ def protect_scanned_equations(pa: PageAnalysis, size: float) -> None:
         words = [w for w in words if w.lower() not in {"sin", "cos", "tan", "log", "exp"}]
         if (number and wide) or (len(words) <= 1 and (_OCR_OPERATOR.search(text) or number)):
             equations.append(ln)
-        elif len(words) <= 2 and all(len(w) <= 5 or w.isupper() for w in words):
-            if len(text) > 3 and all(len(w) >= 3 and w.isalpha() for w in text.split()):
+        elif len(words) <= 2 and all(len(w) <= 4 or w.isupper() or re.fullmatch(r"[a-z]{1,2}d[a-z]{1,2}", w) for w in words):
+            if len(text) > 3 and all(len(w) >= 3 and w.isalpha() and not w.startswith("d") for w in text.split()):
                 continue  # 通常の語だけからなる短い行（見出しなど）は残す
             fragments.append(ln)
     if not equations:

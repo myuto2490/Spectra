@@ -120,6 +120,13 @@ def unrotated(doc: pymupdf.Document):
             doc[pno].set_rotation(rot)
 
 
+def _page_note(segments: list[Segment]) -> str:
+    pages = sorted({r.page + 1 for s in segments for r in s.regions})
+    if not pages:
+        return ""
+    return "（該当ページ：" + "、".join(map(str, pages)) + "）"
+
+
 def untranslated_notice(left: list[Segment], partial_note: str = "") -> str:
     """訳せずに原文のまま残った段落の注意。
 
@@ -137,9 +144,9 @@ def untranslated_notice(left: list[Segment], partial_note: str = "") -> str:
     if prose:
         note = partial_note or "一部の段落を翻訳できませんでした"
         extra = f"（ほかに、見出しや図表の語などの短い語句 {short} 個）" if short else ""
-        return f"{note}。本文の {prose} 段落が、訳されずに原文のまま残っています{extra}。"
+        return f"{note}。本文の {prose} 段落が、訳されずに原文のまま残っています{extra}。" + _page_note(counted)
     note = partial_note or "一部の語句を翻訳できませんでした"
-    return f"{note}。見出しや図表の語などの短い語句 {short} 個が、訳されずに原文のまま残っています。"
+    return f"{note}。見出しや図表の語などの短い語句 {short} 個が、訳されずに原文のまま残っています。" + _page_note(counted)
 
 
 class TranslationJob:
@@ -238,7 +245,9 @@ class TranslationJob:
         for s in a.segments:
             s.translated = results.get(s.source)
         self._check_cancel()
-        untranslated = sum(1 for s in a.segments if not s.translated)
+        # 描画時に枠に収まらない段落も translated が None に戻るので、翻訳失敗は先に確定する。
+        missing = [s for s in a.segments if not s.translated]
+        untranslated = len(missing)
 
         # 組版・描画
         original = open_document(self.source_bytes)
@@ -282,14 +291,16 @@ class TranslationJob:
         self._report(Stage.SAVE, 1, 1)
 
         warnings = list(getattr(self.translator, "notices", []))
-        notice = untranslated_notice([s for s in a.segments if not s.translated], partial_note)
+        notice = untranslated_notice(missing, partial_note)
         if notice:
             warnings.append(notice)
         if render_report.kept_original:
-            warnings.append(
-                f"{len(render_report.kept_original)} 個の段落は、訳文が元の枠に収まらない、または他の段落と重なるため、原文のまま残しました。"
-            )
-            untranslated += len(render_report.kept_original)
+            kept = {item.segment_id: item for item in render_report.kept_original}
+            for fits, reason in ((False, "訳文が元の枠に収まらない"), (True, "訳文が他の文字と重なる")):
+                group = [s for s in a.segments if s.id in kept and kept[s.id].fits == fits]
+                if group:
+                    warnings.append(f"{len(group)} 個の段落は、{reason}ため、原文のまま残しました。" + _page_note(group))
+            untranslated += len(kept)
         if render_report.restore_failed:
             pages = "、".join(str(p + 1) for p in render_report.restore_failed)
             warnings.append(f"{pages} ページで、訳文の近くの数式の記号の一部を正しく描けなかった可能性があります。原文と見比べてください。")

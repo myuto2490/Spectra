@@ -198,6 +198,8 @@ def test_translation_values_are_bounded():
     got = F.parse_translation(entry, "e" * 64)
     assert got["info"]["first_page"] == 0 and got["info"]["segments"] == 0 and got["info"]["chars"] == 0
     assert got["info"]["options"] == {}  # 巨大な設定は捨てる
+    entry["info"]["options"] = {"_local_marked_complete": True, "font": "default"}
+    assert F.parse_translation(entry, "e" * 64)["info"]["options"] == {"font": "default"}
 
 
 def test_collection_name_is_cleaned(pair, tmp_path):

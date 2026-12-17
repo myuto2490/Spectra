@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -77,7 +78,12 @@ from .export_dialog import ExportDialog, suffix_for
 from .fulltext_controller import FulltextController
 from .inspector import Inspector
 from .jobs import LookupQueue, TranslationNotice, TranslationQueue, TranslationRequest
-from .library_model import FAVORITE_SHORTCUT, TRASH_DAYS, favorite_action_text
+from .library_model import (
+    FAVORITE_SHORTCUT,
+    TRASH_DAYS,
+    favorite_action_text,
+    translation_mark_action,
+)
 from .library_view import LibraryView
 from .paper_detail import MetadataDialog
 from .pdf_view import ANNOTATION_NAMES, ANNOTATION_RGB, ZOOM_PRESETS, FindBar, NavPane, PreviewPair
@@ -265,6 +271,7 @@ class MainWindow(QMainWindow):
         d = self.library_view.detail
         d.readRequested.connect(self.open_paper)
         d.translateRequested.connect(self.translate_papers)
+        d.markRequested.connect(self._toggle_translation_mark)
         d.cancelRequested.connect(self.queue.remove)
         d.editRequested.connect(self.edit_metadata)
         d.retryLookupRequested.connect(lambda pid: self._lookup([pid]))
@@ -1341,6 +1348,20 @@ class MainWindow(QMainWindow):
         self.library_view.reload()
         self._update_state()
 
+    def _toggle_translation_mark(self, paper: Paper) -> None:
+        if self.queue.state(paper.id) or paper.translation is None:
+            return
+        try:
+            changed = self.library.toggle_translation_mark(paper.translation)
+        except sqlite3.Error:
+            self._show_banner("warning", "翻訳の状態を保存できませんでした")
+            return
+        if changed:
+            self.library_view.model.set_job(paper.id, None)
+        else:
+            self._set_status("訳文が変更されたため、翻訳の状態を更新しました。")
+        self.library_view.refresh_paper(paper.id)
+
     def _table_menu(self, pos) -> None:
         view = self.library_view
         index = view.table.indexAt(pos)
@@ -1362,6 +1383,8 @@ class MainWindow(QMainWindow):
             menu.addAction("翻訳をキャンセル", lambda: [self.queue.remove(i) for i in ids])
         else:
             menu.addAction("翻訳キューに追加" if len(ids) > 1 else "翻訳する", lambda: self.translate_papers(ids))
+            if len(papers) == 1 and (action := translation_mark_action(papers[0])):
+                menu.addAction(action, lambda: self._toggle_translation_mark(papers[0]))
         menu.addSeparator()
         menu.addAction(favorite_action_text(all(p.favorite for p in papers)), lambda: view.toggle_favorite(ids))
         menu.addMenu(view.collection_menu(ids))

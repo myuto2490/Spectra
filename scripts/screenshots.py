@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCENES = ("library", "reader", "export", "trash", "sync", "settings")
+SCENES = ("library", "mark", "reader", "export", "trash", "sync", "settings")
 _CHILD = "SPECTRA_SCREENSHOT_CHILD"
 SIZE = (1440, 900)
 MAX_WIDTH = 1920  # README では幅 960 で表示するので、高解像度の画面でも 2 倍あれば足りる
@@ -183,6 +183,23 @@ def _shoot(out: Path, scenes: list[str]) -> int:
                     snap(win, f"screenshot-library-{mode}")
                     win.search.clear()
                     pump()
+                if "mark" in scenes:
+                    from dataclasses import replace
+
+                    # デモの訳文で、手動の完了操作と解除の両方を示す
+                    view = win.library_view
+                    paper = lib.get(demo.id)
+                    data = paper.translated_path.read_bytes()
+                    lib.save_translation(demo.id, data, replace(paper.translation, untranslated=1))
+                    view.refresh_paper(demo.id)
+                    view.select_ids([demo.id])
+                    view.side_panel.set_current_tab("translation")
+                    if mode == "dark":
+                        view.detail.mark_btn.click()
+                    snap(view.detail, f"screenshot-mark-{mode}")
+                    lib.save_translation(demo.id, data, paper.translation)
+                    view.refresh_paper(demo.id)
+                    view.side_panel.set_current_tab("details")
                 if "reader" in scenes:
                     win.open_paper(demo.id)
                     pump(1.5)

@@ -30,7 +30,14 @@ from ..library import Author, Metadata, Paper
 from ..library.markup import strip_markup
 from . import theme
 from .annotation_list import AnnotationList
-from .library_model import days_left, format_date, local_short, local_state, translation_status
+from .library_model import (
+    days_left,
+    format_date,
+    local_short,
+    local_state,
+    translation_mark_action,
+    translation_status,
+)
 from .note_editor import NoteEditor
 from .widgets import FormGroup, button, label, link_button, plain_tooltip, set_prop
 
@@ -185,6 +192,7 @@ class PaperDetail(QWidget):
 
     readRequested = Signal(int)
     translateRequested = Signal(list)  # 論文 ID の一覧
+    markRequested = Signal(object)
     cancelRequested = Signal(int)
     editRequested = Signal(int)
     retryLookupRequested = Signal(int)
@@ -382,6 +390,9 @@ class PaperDetail(QWidget):
         actions.addWidget(self.translate_btn, 1)
         actions.addWidget(self.tr_read_btn, 1)
         lay.addLayout(actions)
+        self.mark_btn = button("")
+        self.mark_btn.clicked.connect(lambda: self._paper and self.markRequested.emit(self._paper))
+        lay.addWidget(self.mark_btn)
         self.tr_blocked = label("", "caption", wrap=True)  # 翻訳できない理由（ファイルが届いていないなど）
         self.tr_blocked.hide()
         lay.addWidget(self.tr_blocked)
@@ -699,11 +710,16 @@ class PaperDetail(QWidget):
             summary = "翻訳の順番を待っています。"
         elif t is None:
             summary = "まだ翻訳していません。翻訳すると、原文と訳文を並べて読めるようになります。"
+        elif t.marked_complete:
+            summary = "このパソコンで手動で翻訳済みにしました。訳文 PDF は変更していません。"
         elif t.complete:
             summary = f"{_model_name(t.model)} で全ページを翻訳しました。"
         else:
             summary = "一部のページ・段落だけを翻訳しています。もう一度翻訳すると、キャッシュから続きを翻訳します。"
         self.tr_summary.setText(summary)
+        action = translation_mark_action(p)
+        self.mark_btn.setText(action)
+        self.mark_btn.setVisible(bool(action) and job not in ("running", "queued"))
 
         # 主ボタンは 1 つ：未翻訳なら「翻訳する」、翻訳済みなら「読む」（再翻訳は控えめに）
         if job in ("running", "queued"):

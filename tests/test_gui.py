@@ -1235,3 +1235,40 @@ def test_reopened_paper_translates_all_pages_not_the_previous_range(window, pape
     assert w.open_paper(w.library.papers()[0].id)
     assert w.translated_range == (0, 1)  # 保存済みの訳文は 1〜2 ページ
     assert w.inspector.page_range() == (0, None)  # 次に翻訳するのは全ページ
+
+
+def test_manual_translation_label(window, paper_path):
+    from PySide6.QtCore import Qt
+
+    from spectra.library import Translation
+    from spectra.ui.library_model import COL
+    from spectra.ui.paper_detail import TRANSLATION_TAB
+
+    _, w = window
+    view = w.library_view
+    p = w.library.add(paper_path)[0]
+    view.reload()
+    view.select_ids([p.id])
+    detail = view.detail
+    detail.set_tab(TRANSLATION_TAB)
+    assert detail.mark_btn.isHidden()
+
+    info = Translation(p.id, "dummy", "", 0, None, {}, 10, 2, 100, time.time())
+    w.library.save_translation(p.id, b"%PDF-test", info)
+    view.refresh_paper(p.id)
+    column = view.model.index(0, COL["status"])
+    assert column.data() == "◐ 一部"
+    assert detail.mark_btn.isVisible() and detail.mark_btn.text() == "翻訳を完了としてマーク"
+    detail.mark_btn.click()
+    assert column.data() == "✓ 翻訳済み"
+    assert "手動" in detail.tr_summary.text() and "手動" in column.data(Qt.ItemDataRole.ToolTipRole)
+    assert detail.mark_btn.text() == "翻訳の自動判定に戻す"
+    detail.mark_btn.click()
+    assert column.data() == "◐ 一部"
+    assert w.library.get(p.id).translation == info
+    detail.show_papers([w.library.get(p.id)], job="running")
+    assert detail.mark_btn.isHidden()
+    info.untranslated = 0
+    w.library.save_translation(p.id, b"%PDF-next", info)
+    view.refresh_paper(p.id)
+    assert detail.mark_btn.isHidden() and column.data() == "✓ 翻訳済み"

@@ -98,9 +98,16 @@ def translation_status(paper: Paper, job: str | None = None, percent: int | None
     t = paper.translation
     if t is None:
         return "未翻訳", "none"
-    if t.complete:
+    if t.complete or t.marked_complete:
         return "✓ 翻訳済み", "done"
     return "◐ 一部", "partial"
+
+
+def translation_mark_action(paper: Paper) -> str:
+    t = paper.translation
+    if t is None or t.complete or paper.trashed_at is not None:
+        return ""
+    return "翻訳の自動判定に戻す" if t.marked_complete else "翻訳を完了としてマーク"
 
 
 def is_translated(paper: Paper) -> bool:
@@ -342,6 +349,8 @@ class PaperTableModel(QAbstractTableModel):
             if key == "title":
                 state = local_state(p, self._downloads.get(p.id))
                 return plain_tooltip(f"{p.display_title}\n{state[1]}" if state else p.display_title)
+            if key == "status" and p.translation and p.translation.marked_complete and not self.job(p.id):
+                return "このパソコンで手動で翻訳済みにしました。右クリックで自動判定に戻せます。"
             if key == "authors" and md.authors:
                 return plain_tooltip(", ".join(a.full() for a in md.authors))
             if key == "favorite":

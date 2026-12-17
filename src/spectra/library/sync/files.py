@@ -10,7 +10,7 @@ import math
 import re
 import unicodedata
 
-from ..models import NOTE_MAX_CHARS, Metadata
+from ..models import LOCAL_MARK_KEY, NOTE_MAX_CHARS, Metadata
 
 FILE_VERSION = 1
 MAX_JSON_BYTES = 2 * 1024 * 1024
@@ -226,6 +226,9 @@ def parse_translation(obj: dict, sha: str) -> dict | None:
             return None
         created = _time(info.get("created_at"))
         options = info.get("options") if isinstance(info.get("options"), dict) else {}
+        if LOCAL_MARK_KEY in options:
+            options = dict(options)
+            del options[LOCAL_MARK_KEY]
         if not _storable(options):
             options = {}
         if created is None:

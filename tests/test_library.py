@@ -270,3 +270,29 @@ def test_models_and_bibtex(library, pdf):
     assert "  pages = {5998--6008}" in bib
     assert "  eprint = {1706.03762}" in bib
     assert "number" not in bib  # 空の項目は出さない
+
+
+def test_translation_mark_is_local_and_bound_to_the_saved_translation(library, pdf):
+    from spectra.library.sync.engine import translation_info
+
+    p = library.add(pdf())[0]
+    info = translation(paper_id=p.id, last_page=0)
+    library.save_translation(p.id, b"%PDF-original", info)
+    assert library.toggle_translation_mark(info)
+    reopened = Library(library.root)
+    try:
+        marked = reopened.get(p.id).translation
+        assert marked.marked_complete and not marked.complete
+        assert translation_info(marked) == translation_info(info)
+        assert p.translated_path.read_bytes() == b"%PDF-original"
+        assert reopened.toggle_translation_mark(marked)
+    finally:
+        reopened.close()
+    assert library.get(p.id).translation == info
+    assert library.toggle_translation_mark(info)
+    new = translation(paper_id=p.id, untranslated=3)
+    library.save_translation(p.id, b"%PDF-new", new)
+    assert not library.toggle_translation_mark(marked)
+    assert library.get(p.id).translation == new
+    library.remove_translation(p.id)
+    assert not library.toggle_translation_mark(new)

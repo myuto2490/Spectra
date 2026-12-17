@@ -15,6 +15,7 @@ ANNOTATION_COLORS = ("yellow", "green", "blue", "pink", "purple")
 MAX_ANNOTATIONS = 5_000  # 1 本の論文あたり（同期のファイルの大きさの上限に収める）
 MAX_QUOTE = 2_000
 MAX_COMMENT = 10_000
+LOCAL_MARK_KEY = "_local_marked_complete"
 
 
 @dataclass(frozen=True)
@@ -86,6 +87,7 @@ class Translation:
     untranslated: int
     chars: int
     created_at: float
+    marked_complete: bool = False  # この端末の表示だけを変更する。complete は自動判定のまま
 
     @property
     def complete(self) -> bool:

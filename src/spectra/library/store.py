@@ -39,6 +39,7 @@ from . import annotations as A
 from .errors import LibraryError, PaperNotFound
 from .metadata import extract_local
 from .models import (
+    LOCAL_MARK_KEY,
     MAX_ANNOTATIONS,
     META_STATUSES,
     NOTE_MAX_CHARS,
@@ -823,6 +824,21 @@ class Library:
         self._emit("translation", paper_id, paper.sha256)
         return self._require(paper_id)
 
+    def toggle_translation_mark(self, expected: Translation) -> bool:
+        """表示中の訳文に限って完了の印を切り替える。PDF・翻訳日時・同期の対象は変えない。"""
+        with self._tx() as db:
+            paper = self.get(expected.paper_id)
+            if paper is None or paper.trashed_at is not None or paper.translation != expected or expected.complete:
+                return False
+            options = dict(expected.options)
+            if not expected.marked_complete:
+                options[LOCAL_MARK_KEY] = True
+            db.execute(
+                "UPDATE translations SET options = ? WHERE paper_id = ?",
+                (json.dumps(options, ensure_ascii=False), expected.paper_id),
+            )
+        return True
+
     def remove_translation(self, paper_id: int) -> None:
         with self._tx() as db:
             db.execute("DELETE FROM translations WHERE paper_id = ?", (paper_id,))
@@ -886,13 +902,19 @@ class Library:
         )
         translation = None
         if t is not None:
+            # ローカルの印は訳文の設定から分離し、同期や再翻訳に引き継がない
+            options = _json(t["options"], {})
+            if not isinstance(options, dict):
+                options = {}
+            marked = options.pop(LOCAL_MARK_KEY, False) is True
             translation = Translation(
                 paper_id=int(t["paper_id"]),
                 model=t["model"],
                 formality=t["formality"],
                 first_page=int(t["first_page"]),
                 last_page=t["last_page"],
-                options=_json(t["options"], {}),
+                options=options,
+                marked_complete=marked,
                 segments=int(t["segments"]),
                 untranslated=int(t["untranslated"]),
                 chars=int(t["chars"]),

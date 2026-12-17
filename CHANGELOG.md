@@ -7,9 +7,11 @@
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-17
+
 ### 修正
 
-- 2 段組の PDF で左右の行が混ざり、訳文が原文に重なる問題を修正しました。スキャンした数式の一部を未訳と数えるケースも修正しました（#12）
+- 2 段組の PDF で左右の行が混ざり、訳文が原文に重なる問題を修正しました。上下の余白が異なる PDF で訳文が図に重なる問題と、スキャンした数式の一部を未訳と数える問題も修正しました（#12）
 - 翻訳できなかった段落と、枠に収まらない・文字が重なるため原文を残した段落を分け、完了通知に理由とページ番号を表示します
 
 ## [1.1.0] - 2026-12-13
@@ -349,7 +351,7 @@
 **コマンドラインツール**
 - `spectra translate` / `spectra estimate` / `spectra key`
 
-[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/myuto2490/Spectra/compare/v1.1.1...HEAD
 [0.1.0]: https://github.com/myuto2490/Spectra/releases/tag/v0.1.0
 [0.1.1]: https://github.com/myuto2490/Spectra/compare/v0.1.0...v0.1.1
 [0.1.2]: https://github.com/myuto2490/Spectra/compare/v0.1.1...v0.1.2
@@ -372,3 +374,4 @@
 [1.0.0]: https://github.com/myuto2490/Spectra/compare/v0.5.2...v1.0.0
 [1.0.1]: https://github.com/myuto2490/Spectra/compare/v1.0.0...v1.0.1
 [1.1.0]: https://github.com/myuto2490/Spectra/compare/v1.0.1...v1.1.0
+[1.1.1]: https://github.com/myuto2490/Spectra/compare/v1.1.0...v1.1.1

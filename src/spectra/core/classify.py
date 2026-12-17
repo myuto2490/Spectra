@@ -435,6 +435,13 @@ def _looks_like_equation(block: TextBlock, st: BlockStats) -> bool:
     # ただし "See Eq. (3.4)" のような式番号の引用は本文
     if _EQUATION_NUMBER.search(st.text) and not _LONG_WORD.search(st.text) and st.words <= 2 and not _CITATION.search(st.text):
         return True
+    # OCR で偏微分の分子が短い英単語に見えることがある。等号や式番号は別ブロックにある。
+    if (
+        st.letters <= st.chars * 0.55
+        and len(re.findall(r"\bd[a-z]{1,2}\b", st.text)) >= 3
+        and not re.search(r"[A-Za-z]{4,}", st.text)
+    ):
+        return True
     if not _EQUATION_SIGN.search(st.text):
         return False
     if st.words > 4:

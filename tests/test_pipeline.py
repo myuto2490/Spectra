@@ -134,7 +134,7 @@ def test_partial_translation_keeps_untranslated_paragraphs(paper_path, paper):
         TranslationJob(str(paper_path), Flaky()).run()
     Flaky.calls = 0
     result = TranslationJob(str(paper_path), Flaky()).run(allow_partial=True)
-    assert any("原文のまま" in w for w in result.warnings)
+    assert any("原文のまま" in w and "該当ページ：" in w for w in result.warnings)
     out = pymupdf.open(stream=result.pdf, filetype="pdf")
     assert "擬似" in out[0].get_text()
     assert out[2].get_text() == paper[2].get_text()  # 訳せなかったページは完全に元のまま
@@ -179,3 +179,36 @@ def test_scanned_detection_ignores_normal_pages(paper):
     from spectra.core.scan import is_scanned
 
     assert not any(is_scanned(p) for p in paper)
+
+
+def test_layout_failure_is_reported_once_with_page_and_reason(monkeypatch, paper_path):
+    from spectra.core.render import Renderer
+
+    original = Renderer.layout_segment
+    job = TranslationJob(paper_path, DummyTranslator())
+    target = next(s for s in job.analyze().segments if s.regions[0].page == 1 and len(s.source) > 60)
+
+    def force_overflow(renderer, segment):
+        layout = original(renderer, segment)
+        if segment is target:
+            layout.fits = False
+        return layout
+
+    monkeypatch.setattr(Renderer, "layout_segment", force_overflow)
+    result = job.run()
+    assert result.untranslated == 1
+    assert any("枠に収まらない" in w and "該当ページ：2" in w for w in result.warnings)
+    assert not any("訳されず" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("top,bottom", [(30, 65), (60, 15)])
+def test_asymmetric_crop_keeps_translation_in_source_frame(top, bottom):
+    doc = pymupdf.open()
+    page = doc.new_page(width=500, height=700)
+    page.set_cropbox(pymupdf.Rect(40, top, 460, 700 - bottom))
+    page.insert_text((35, 200), "We measure the distribution of particles in the atmosphere.", fontsize=11)
+    result = TranslationJob(doc.tobytes(), DummyTranslator()).run()
+    out = pymupdf.open(stream=result.pdf, filetype="pdf")
+    assert out[0].cropbox == page.cropbox
+    assert "擬似" in out[0].get_text(clip=pymupdf.Rect(25, 180, 355, 214))
+    assert result.qa.ok

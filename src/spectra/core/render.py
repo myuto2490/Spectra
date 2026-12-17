@@ -861,8 +861,13 @@ class Renderer:
             if tw is None:
                 tw = writers[g.color] = pymupdf.TextWriter(page.rect)
             tw.append((g.x, g.y), g.text, font=self.fonts.font(g.role), fontsize=g.size)
+        # TextWriter は PDF の左下を基準にする変換で、下の余白の代わりに上の余白を加える。
+        # 上下の切り抜き量が違うページではその差を戻す（insert_text は補正不要）。
+        crop = page.cropbox
+        offset = page.mediabox.height - crop.y1 - crop.y0
+        shift = pymupdf.Matrix(1, 0, 0, 1, 0, offset) if offset else None
         for color, tw in writers.items():
-            tw.write_text(page, color=_color(color))
+            tw.write_text(page, color=_color(color), matrix=shift)
         if bold_jp:
             # 内蔵和文フォントには太字が無いため、輪郭線を重ねて太らせる
             name = "SpectraJP"

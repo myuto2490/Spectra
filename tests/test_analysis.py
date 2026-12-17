@@ -1433,3 +1433,34 @@ def test_footnotes_extracted_as_one_block_are_translated_one_by_one():
     assert "toolkit" in notes[0] and "annotated" not in notes[0]
     assert "annotated.html" in notes[1] and "inner size" not in notes[1]
     assert "inner size" in notes[2] and "4096 for the large model" in notes[2]
+
+
+def test_interleaved_columns_are_read_in_order_between_spanning_lines():
+    from spectra.core.extract import TEXT_FLAGS, extract_blocks
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=500, height=600)
+    for y, label in [(50, "Upper"), (180, "Lower")]:
+        page.insert_text((135, y), f"{label} heading across both columns", fontsize=14)
+        for dy in (25, 37, 49):
+            for x, side in [(260, "right"), (30, "left")]:
+                page.insert_text((x, y + dy), f"{label} {side} text in the original paragraph.", fontsize=10)
+    raw = page.get_text("dict", flags=TEXT_FLAGS)["blocks"]
+    assert any(len(b["lines"]) >= 2 and b["bbox"][0] < 250 < b["bbox"][2] for b in raw)
+    blocks = extract_blocks(page)
+    assert [b.text.split()[:2] for b in blocks] == [
+        [label, part] for label in ("Upper", "Lower") for part in ("heading", "left", "right")
+    ]
+    assert all(len(b.lines) == (1 if "heading" in b.text else 3) for b in blocks)
+    assert all(b.bbox[2] < 250 or b.bbox[0] > 250 for b in blocks if "heading" not in b.text)
+
+
+def test_ocr_derivative_fragment_is_kept_but_sentence_is_translated():
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((120, 160), r"\(dax ,t . day \ , . .(daz")
+    page.insert_text((80, 210), "We use dax, day and daz to estimate the total change.")
+    analysis = analyze_document(doc)
+    assert _find(analysis, "dax ,t").skip == SkipReason.MATH
+    assert _find(analysis, "We use").translate
+    assert all("dax ,t" not in s.source for s in analysis.segments)

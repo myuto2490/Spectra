@@ -32,7 +32,7 @@ def extract_blocks(page: pymupdf.Page) -> list[TextBlock]:
     textpage = page.get_textpage(flags=TEXT_FLAGS)
     data = textpage.extractDICT()
     chars: dict | None = None  # 文字ごとの位置（必要なページだけ読む）
-    blocks: list[TextBlock] = []
+    groups: list[list[Line]] = []
     for bi, raw in enumerate(data["blocks"]):
         if raw.get("type") != 0:
             continue
@@ -61,8 +61,11 @@ def extract_blocks(page: pymupdf.Page) -> list[TextBlock]:
                 continue
             d = raw_line.get("dir", (1.0, 0.0))
             lines.append(Line(spans=spans, bbox=_to_rect(raw_line["bbox"]), direction=(float(d[0]), float(d[1]))))
-        if not lines:
-            continue
+        if lines:
+            groups.append(lines)
+
+    blocks: list[TextBlock] = []
+    for lines in _column_order(groups, page.cropbox.width):
         for part in _split_block(_merge_visual_lines(lines)):
             blocks.append(_make_block(page.number, len(blocks), part))
     blocks = _absorb_fragments(blocks)
@@ -70,6 +73,54 @@ def extract_blocks(page: pymupdf.Page) -> list[TextBlock]:
     for i, b in enumerate(blocks):
         b.index = i
     return blocks
+
+
+def _column_order(groups: list[list[Line]], width: float) -> list[list[Line]]:
+    """左右の段が同じブロックに入る PDF では、同じ高さの行を結合する前に段を分ける。"""
+    mid = width / 2
+    ordered: list[list[Line]] = []
+    band: list[list[Line]] = []
+
+    def flush() -> None:
+        left, right = [], []
+        left_count = right_count = 0
+        mixed = False
+        for lines in band:
+            a = [ln for ln in lines if ln.bbox[2] <= mid]
+            b = [ln for ln in lines if ln.bbox[2] > mid]
+            na, nb = _column_lines(a, width), _column_lines(b, width)
+            left_count += na
+            right_count += nb
+            if na and nb:
+                mixed = True
+            if a:
+                left.append(a)
+            if b:
+                right.append(b)
+        # 表や式の左右の断片と区別するため、両側で段幅に近い本文行が続くことを確かめる。
+        if mixed and min(left_count, right_count) >= 2:
+            ordered.extend(left)
+            ordered.extend(right)
+        else:
+            ordered.extend(band)
+        band.clear()
+
+    for lines in groups:
+        # 段抜きの題名・図の説明などを境にして、前後を別々に並べる。
+        if any(ln.bbox[0] < mid < ln.bbox[2] or abs(ln.direction[1]) > 1e-3 for ln in lines):
+            flush()
+            ordered.append(lines)
+        else:
+            band.append(lines)
+    flush()
+    return ordered
+
+
+def _column_lines(lines: list[Line], width: float) -> int:
+    return sum(
+        ln.bbox[2] - ln.bbox[0] >= width * 0.2 and len(re.findall(r"[A-Za-z]{3,}", ln.text)) >= 3
+        for ln in lines
+    )
 
 
 def _origin_may_be_off(span: dict) -> bool:
